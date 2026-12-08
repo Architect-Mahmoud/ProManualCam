@@ -660,7 +660,7 @@ jobs:
                   var fStr = "f/1.8"
                   var focalStr = "24mm eq."
                   var wbStr = "AWB"
-                  var dateStr = SimpleDateFormat("dd MMM yyyy · HH:mm", Locale.US).format(Date(item.dateTakenMs))
+                  val dateStr = SimpleDateFormat("dd MMM yyyy · HH:mm", Locale.US).format(Date(item.dateTakenMs))
 
                   try {
                       contentResolver.openInputStream(item.uri)?.use { stream ->
@@ -682,8 +682,11 @@ jobs:
                                   focalStr = String.format(Locale.US, "%.1fmm", mm)
                               }
                           }
-                          val wbCode = exif.getAttributeInt(ExifInterface.TAG_WHITE_BALANCE, ExifInterface.WHITE_BALANCE_AUTO)
-                          wbStr = if (wbCode == ExifInterface.WHITE_BALANCE_MANUAL) "Manual WB" else "Auto WB"
+                          val wbCode = exif.getAttributeInt(
+                              ExifInterface.TAG_WHITE_BALANCE,
+                              ExifInterface.WHITE_BALANCE_AUTO.toInt()
+                          )
+                          wbStr = if (wbCode == ExifInterface.WHITE_BALANCE_MANUAL.toInt()) "Manual WB" else "Auto WB"
                       }
                   } catch (_: Exception) {}
 
