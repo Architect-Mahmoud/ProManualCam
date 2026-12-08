@@ -60,8 +60,8 @@ jobs:
                   applicationId = "com.mahmoud.promanualcam"
                   minSdk = 29
                   targetSdk = 35
-                  versionCode = 5
-                  versionName = "3.2"
+                  versionCode = 6
+                  versionName = "3.3"
               }
               buildTypes {
                   release {
@@ -109,7 +109,7 @@ jobs:
           </manifest>
           EOF
 
-      - name: Write MainActivity.kt (v3.2 In-App ProShot Gallery & EXIF Inspector)
+      - name: Write MainActivity.kt (v3.3 Double Exposure, Light Trails, Intervalometer & Gallery Fix)
         run: |
           cat << 'EOF' > app/src/main/java/com/mahmoud/promanualcam/MainActivity.kt
           package com.mahmoud.promanualcam
@@ -172,11 +172,18 @@ jobs:
               private lateinit var bottomDeck: LinearLayout
               private lateinit var viewfinderContainer: FrameLayout
               private lateinit var textureView: TextureView
+              private lateinit var doubleExpGhostView: ImageView
               private lateinit var peakingOverlay: FocusPeakingZebraOverlayView
               private lateinit var hudOverlay: ProHudOverlayView
               private lateinit var rgbHistogramView: RgbHistogramView
               private lateinit var focusLoupeView: FocusLoupeView
               private lateinit var countdownText: TextView
+
+              // Creative Mode Status Banner (Double Exposure / Light Trails / Intervalometer)
+              private lateinit var modeBanner: LinearLayout
+              private lateinit var modeBannerText: TextView
+              private lateinit var modeBlendBtn: TextView
+              private lateinit var modeCancelBtn: TextView
 
               // In-App ProShot Gallery & EXIF Inspector Views
               private lateinit var galleryModal: FrameLayout
@@ -195,12 +202,12 @@ jobs:
               private lateinit var statusHudText: TextView
               private lateinit var rawBtn: TextView
               private lateinit var aspectBtn: TextView
-              private lateinit var aebBtn: TextView
+              private lateinit var modeChipBtn: TextView
               private lateinit var torchBtn: TextView
+              private lateinit var gridBtn: TextView
               private lateinit var peakBtn: TextView
               private lateinit var zebraBtn: TextView
               private lateinit var timerBtn: TextView
-              private lateinit var gridBtn: TextView
               private lateinit var c1Btn: TextView
               private lateinit var c2Btn: TextView
 
@@ -254,10 +261,43 @@ jobs:
               private var manualKelvin: Int = 5500
               private var zoomLevel: Float = 1.0f
 
+              // Pro Shooting Modes:
+              // 0 = SNGL (Single), 1 = DBL (Double Exposure), 2 = TRAIL (Light Trails Stack),
+              // 3 = AEB (3-Shot HDR), 4 = INTV (Intervalometer), 5 = BURST (5-Shot Burst)
+              private var shootingMode = 0
+              private val shootingModeOptions = listOf(
+                  Pair("SNGL", "Single Shot (RAW + JPG)"),
+                  Pair("DBL", "Double Exposure (2-Frame Live Ghost)"),
+                  Pair("TRAIL", "Light Trails / Live Composite Stack"),
+                  Pair("AEB", "Auto Exposure Bracketing (3-Shot HDR)"),
+                  Pair("INTV", "Intervalometer (Time-Lapse 5s)"),
+                  Pair("BURST", "High-Speed Burst (5 Frames)")
+              )
+
+              // Double Exposure & Light Trails State
+              private var doubleExpFirstBitmap: Bitmap? = null
+              private var doubleExpBlendMode = 0 // 0=SCREEN, 1=MULTIPLY, 2=AVERAGE
+              private var lightTrailAccumBitmap: Bitmap? = null
+              private var lightTrailActive = false
+              private var lightTrailFrames = 0
+
+              // Intervalometer State
+              private var intervalRunning = false
+              private var intervalShotsTaken = 0
+              private val intervalHandler = Handler(android.os.Looper.getMainLooper())
+              private val intervalRunnable = object : Runnable {
+                  override fun run() {
+                      if (!intervalRunning) return
+                      captureSingleFrame()
+                      intervalShotsTaken++
+                      updateCreativeModeBanner()
+                      intervalHandler.postDelayed(this, 5000L)
+                  }
+              }
+
               // Pro Toggles
               private var captureRaw = true
               private var aspectMode = 0 // 0 = 4:3, 1 = 16:9, 2 = 1:1
-              private var aebEnabled = false
               private var torchEnabled = false
               private var timerSeconds = 0 // 0, 3, 10
               private var peakingEnabled = false
@@ -357,7 +397,7 @@ jobs:
                       }
                   })
 
-                  setContentView(buildProShotV32Interface())
+                  setContentView(buildProShotV33Interface())
                   applySafeSystemBarInsets()
                   hudOverlay.setGridMode(gridMode)
                   hudOverlay.setAspectMask(aspectMode)
@@ -443,6 +483,7 @@ jobs:
               override fun onPause() {
                   sensorManager.unregisterListener(this)
                   activeTimer?.cancel()
+                  stopIntervalometer()
                   closeCamera()
                   stopBackgroundThread()
                   super.onPause()
@@ -488,11 +529,135 @@ jobs:
               override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
               // =====================================================================
+              // CREATIVE CAMERA MODES (DOUBLE EXPOSURE, LIGHT TRAILS, INTERVALOMETER)
+              // =====================================================================
+              private fun showShootingModePickerDialog() {
+                  val labels = shootingModeOptions.map { it.second }.toTypedArray()
+                  AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                      .setTitle("Pro Shooting Mode")
+                      .setSingleChoiceItems(labels, shootingMode) { dialog, which ->
+                          resetCreativeModeState()
+                          shootingMode = which
+                          modeChipBtn.text = shootingModeOptions[which].first
+                          styleChip(modeChipBtn, shootingMode > 0)
+                          updateCreativeModeBanner()
+                          dialog.dismiss()
+                      }
+                      .setNegativeButton("Cancel", null)
+                      .show()
+              }
+
+              private fun resetCreativeModeState() {
+                  doubleExpFirstBitmap?.recycle()
+                  doubleExpFirstBitmap = null
+                  doubleExpGhostView.setImageBitmap(null)
+                  doubleExpGhostView.visibility = View.GONE
+
+                  lightTrailActive = false
+                  lightTrailFrames = 0
+                  lightTrailAccumBitmap?.recycle()
+                  lightTrailAccumBitmap = null
+
+                  stopIntervalometer()
+                  updateCreativeModeBanner()
+              }
+
+              private fun stopIntervalometer() {
+                  intervalRunning = false
+                  intervalHandler.removeCallbacks(intervalRunnable)
+              }
+
+              private fun updateCreativeModeBanner() {
+                  when (shootingMode) {
+                      1 -> { // DOUBLE EXPOSURE
+                          modeBanner.visibility = View.VISIBLE
+                          modeBlendBtn.visibility = View.VISIBLE
+                          modeBlendBtn.text = when (doubleExpBlendMode) {
+                              1 -> "MULTIPLY"
+                              2 -> "AVERAGE"
+                              else -> "SCREEN"
+                          }
+                          if (doubleExpFirstBitmap == null) {
+                              modeBannerText.text = "DBL EXP: Capture Frame 1 of 2"
+                              modeCancelBtn.visibility = View.GONE
+                          } else {
+                              modeBannerText.text = "DBL EXP: Frame 1 Locked · Align & Shoot Frame 2"
+                              modeCancelBtn.visibility = View.VISIBLE
+                          }
+                      }
+                      2 -> { // LIGHT TRAILS / LIVE COMPOSITE
+                          modeBanner.visibility = View.VISIBLE
+                          modeBlendBtn.visibility = View.GONE
+                          if (!lightTrailActive) {
+                              modeBannerText.text = "LIGHT TRAILS: Press Shutter to Start Stack"
+                              modeCancelBtn.visibility = View.GONE
+                          } else {
+                              modeBannerText.text = "STACKING LIGHT TRAILS ($lightTrailFrames frames) · Tap Shutter to Finish"
+                              modeCancelBtn.visibility = View.VISIBLE
+                          }
+                      }
+                      4 -> { // INTERVALOMETER
+                          modeBanner.visibility = View.VISIBLE
+                          modeBlendBtn.visibility = View.GONE
+                          if (!intervalRunning) {
+                              modeBannerText.text = "INTERVALOMETER (5s): Press Shutter to Start"
+                              modeCancelBtn.visibility = View.GONE
+                          } else {
+                              modeBannerText.text = "TIMELAPSE RUNNING: $intervalShotsTaken shots · Tap Shutter to Stop"
+                              modeCancelBtn.visibility = View.VISIBLE
+                          }
+                      }
+                      else -> {
+                          modeBanner.visibility = View.GONE
+                      }
+                  }
+              }
+
+              private fun blendDoubleExposureBitmaps(bmp1: Bitmap, bmp2: Bitmap, mode: Int): Bitmap {
+                  val w = min(bmp1.width, bmp2.width)
+                  val h = min(bmp1.height, bmp2.height)
+                  val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                  val canvas = Canvas(out)
+                  canvas.drawBitmap(bmp1, 0f, 0f, null)
+
+                  val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                  when (mode) {
+                      1 -> paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+                      2 -> {
+                          paint.alpha = 128
+                          paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_OVER)
+                      }
+                      else -> paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                  }
+                  canvas.drawBitmap(bmp2, 0f, 0f, paint)
+                  return out
+              }
+
+              private fun saveCompositeBitmapToGallery(bmp: Bitmap, prefix: String) {
+                  val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                  val values = ContentValues().apply {
+                      put(MediaStore.Images.Media.DISPLAY_NAME, "${prefix}_${ts}.jpg")
+                      put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                      put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/ProManualCam")
+                  }
+                  contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { uri ->
+                      contentResolver.openOutputStream(uri)?.use { out ->
+                          bmp.compress(Bitmap.CompressFormat.JPEG, 96, out)
+                      }
+                      val thumb = Bitmap.createScaledBitmap(bmp, 140, (140f * bmp.height / bmp.width).toInt().coerceAtLeast(1), true)
+                      runOnUiThread {
+                          thumbPreview.setImageBitmap(thumb)
+                          Toast.makeText(this, "Saved $prefix composite!", Toast.LENGTH_SHORT).show()
+                      }
+                  }
+              }
+
+              // =====================================================================
               // IN-APP PROSHOT GALLERY, EXIF INSPECTOR & HISTOGRAM
               // =====================================================================
               private fun queryCapturedPhotos(): List<CapturedPhotoItem> {
                   val allFiles = ArrayList<Triple<Uri, String, Long>>()
-                  val metaMap = HashMap<String, Triple<Long, Int, Int>>() // name -> (size, w, h)
+                  val metaMap = HashMap<String, Triple<Long, Int, Int>>()
 
                   val projection = arrayOf(
                       MediaStore.Images.Media._ID,
@@ -581,6 +746,7 @@ jobs:
                           galleryItems.addAll(items)
                           galleryIndex = 0
                           galleryModal.visibility = View.VISIBLE
+                          galleryModal.bringToFront()
                           renderGalleryItem(0)
                       }
                   }
@@ -629,7 +795,6 @@ jobs:
                       val rawBmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
                           ?: return null
 
-                      // Apply EXIF rotation so portrait shots display upright
                       val orientation = contentResolver.openInputStream(uri)?.use { stream ->
                           ExifInterface(stream).getAttributeInt(
                               ExifInterface.TAG_ORIENTATION,
@@ -698,7 +863,6 @@ jobs:
                   val headline = "$shutterStr   ·   $isoStr   ·   $fStr   ·   $focalStr"
                   val details = "Resolution: $mp   |   JPEG: $mb\nWhite Balance: $wbStr   |   Captured: $dateStr"
 
-                  // Compute static RGB histogram from small sample bitmap
                   val rBins = IntArray(64)
                   val gBins = IntArray(64)
                   val bBins = IntArray(64)
@@ -784,7 +948,7 @@ jobs:
               }
 
               private fun startBackgroundThread() {
-                  backgroundThread = HandlerThread("ProCamV32Bg").also { it.start() }
+                  backgroundThread = HandlerThread("ProCamV33Bg").also { it.start() }
                   backgroundHandler = Handler(backgroundThread.looper)
               }
 
@@ -801,6 +965,26 @@ jobs:
                       if (isDraggingFocus) {
                           val bmp = textureView.getBitmap(180, 240)
                           if (bmp != null) focusLoupeView.updateBitmap(bmp)
+                      }
+                      if (lightTrailActive) {
+                          val frame = textureView.getBitmap(960, 1280)
+                          if (frame != null) {
+                              if (lightTrailAccumBitmap == null) {
+                                  lightTrailAccumBitmap = frame
+                              } else {
+                                  val canvas = Canvas(lightTrailAccumBitmap!!)
+                                  val lightenPaint = Paint().apply {
+                                      xfermode = PorterDuffXfermode(PorterDuff.Mode.LIGHTEN)
+                                  }
+                                  canvas.drawBitmap(frame, 0f, 0f, lightenPaint)
+                                  frame.recycle()
+                              }
+                              lightTrailFrames++
+                              doubleExpGhostView.setImageBitmap(lightTrailAccumBitmap)
+                              doubleExpGhostView.alpha = 0.85f
+                              doubleExpGhostView.visibility = View.VISIBLE
+                              updateCreativeModeBanner()
+                          }
                       }
                   }
               }
@@ -835,7 +1019,7 @@ jobs:
                       val jpegSizes = map.getOutputSizes(ImageFormat.JPEG)
                       val bestJpeg = pickSizeForAspect(jpegSizes, aspectMode)
 
-                      jpegReader = ImageReader.newInstance(bestJpeg.width, bestJpeg.height, ImageFormat.JPEG, 4).apply {
+                      jpegReader = ImageReader.newInstance(bestJpeg.width, bestJpeg.height, ImageFormat.JPEG, 6).apply {
                           setOnImageAvailableListener({ reader ->
                               val img = reader.acquireNextImage() ?: return@setOnImageAvailableListener
                               backgroundHandler.post { saveJpeg(img) }
@@ -846,7 +1030,7 @@ jobs:
                           val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)
                           val bestRaw = rawSizes?.maxByOrNull { it.width * it.height }
                           if (bestRaw != null) {
-                              rawReader = ImageReader.newInstance(bestRaw.width, bestRaw.height, ImageFormat.RAW_SENSOR, 4).apply {
+                              rawReader = ImageReader.newInstance(bestRaw.width, bestRaw.height, ImageFormat.RAW_SENSOR, 6).apply {
                                   setOnImageAvailableListener({ reader ->
                                       val img = reader.acquireNextImage() ?: return@setOnImageAvailableListener
                                       rawImageQueue.add(img)
@@ -1107,8 +1291,48 @@ jobs:
 
               private fun triggerShutter() {
                   shutterInner.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+
+                  // Mode 2: Light Trails Start / Stop
+                  if (shootingMode == 2) {
+                      if (!lightTrailActive) {
+                          lightTrailAccumBitmap?.recycle()
+                          lightTrailAccumBitmap = null
+                          lightTrailFrames = 0
+                          lightTrailActive = true
+                          updateCreativeModeBanner()
+                      } else {
+                          lightTrailActive = false
+                          val finalTrail = lightTrailAccumBitmap
+                          lightTrailAccumBitmap = null
+                          doubleExpGhostView.setImageBitmap(null)
+                          doubleExpGhostView.visibility = View.GONE
+                          updateCreativeModeBanner()
+                          if (finalTrail != null) {
+                              backgroundHandler.post {
+                                  saveCompositeBitmapToGallery(finalTrail, "TRAIL")
+                                  finalTrail.recycle()
+                              }
+                          }
+                      }
+                      return
+                  }
+
+                  // Mode 4: Intervalometer Start / Stop
+                  if (shootingMode == 4) {
+                      if (!intervalRunning) {
+                          intervalShotsTaken = 0
+                          intervalRunning = true
+                          updateCreativeModeBanner()
+                          intervalHandler.post(intervalRunnable)
+                      } else {
+                          stopIntervalometer()
+                          updateCreativeModeBanner()
+                      }
+                      return
+                  }
+
                   if (timerSeconds == 0) {
-                      captureShotOrBracket()
+                      executeCaptureByMode()
                       return
                   }
                   activeTimer?.cancel()
@@ -1117,19 +1341,65 @@ jobs:
                       override fun onTick(msLeft: Long) { countdownText.text = ((msLeft / 1000L) + 1).toString() }
                       override fun onFinish() {
                           countdownText.visibility = View.GONE
-                          captureShotOrBracket()
+                          executeCaptureByMode()
                       }
                   }.start()
               }
 
-              private fun captureShotOrBracket() {
+              private fun executeCaptureByMode() {
+                  when (shootingMode) {
+                      3 -> captureBurstOrAeb(isAeb = true, count = 3)
+                      5 -> captureBurstOrAeb(isAeb = false, count = 5)
+                      else -> captureSingleFrame()
+                  }
+              }
+
+              private fun captureSingleFrame() {
+                  val device = cameraDevice ?: return
+                  val session = captureSession ?: return
+
+                  val baseTime = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+                  val tag = "PRO_$baseTime"
+                  pendingNamesQueue.add(tag)
+
+                  val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                      addTarget(jpegReader!!.surface)
+                      if (captureRaw && rawSupported && rawReader != null) addTarget(rawReader!!.surface)
+                      set(CaptureRequest.JPEG_QUALITY, 98.toByte())
+                      set(CaptureRequest.JPEG_ORIENTATION, getJpegOrientation())
+                  }
+                  applyCameraParameters(stillBuilder, null)
+
+                  runOnUiThread {
+                      shutterInner.animate().scaleX(0.82f).scaleY(0.82f).setDuration(90).withEndAction {
+                          shutterInner.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                      }.start()
+                      statusHudText.text = if (shootingMode == 1) "DBL EXPOSURE..." else "SAVING..."
+                  }
+
+                  session.capture(stillBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
+                      override fun onCaptureCompleted(
+                          session: CameraCaptureSession,
+                          request: CaptureRequest,
+                          result: TotalCaptureResult
+                      ) {
+                          if (captureRaw && rawSupported && rawReader != null) {
+                              rawResultQueue.add(result)
+                              tryFlushDngQueue()
+                          }
+                          runOnUiThread { updateHudSummary() }
+                      }
+                  }, backgroundHandler)
+              }
+
+              private fun captureBurstOrAeb(isAeb: Boolean, count: Int) {
                   val device = cameraDevice ?: return
                   val session = captureSession ?: return
 
                   val baseTime = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                   val stepsPer2Ev = (2.0f / evStep).roundToInt()
-                  val bracketOffsets = if (aebEnabled) listOf(-stepsPer2Ev, 0, stepsPer2Ev) else listOf(0)
-                  val bracketTags = if (aebEnabled) listOf("_EV-2", "_EV0", "_EV+2") else listOf("")
+                  val bracketOffsets = if (isAeb) listOf(-stepsPer2Ev, 0, stepsPer2Ev) else List(count) { 0 }
+                  val bracketTags = if (isAeb) listOf("_EV-2", "_EV0", "_EV+2") else List(count) { "_B${it + 1}" }
 
                   val requests = ArrayList<CaptureRequest>()
                   bracketOffsets.forEachIndexed { idx, evOffset ->
@@ -1142,15 +1412,12 @@ jobs:
                           set(CaptureRequest.JPEG_QUALITY, 98.toByte())
                           set(CaptureRequest.JPEG_ORIENTATION, getJpegOrientation())
                       }
-                      applyCameraParameters(stillBuilder, if (aebEnabled) evOffset else null)
+                      applyCameraParameters(stillBuilder, if (isAeb) evOffset else null)
                       requests.add(stillBuilder.build())
                   }
 
                   runOnUiThread {
-                      shutterInner.animate().scaleX(0.82f).scaleY(0.82f).setDuration(90).withEndAction {
-                          shutterInner.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
-                      }.start()
-                      statusHudText.text = if (aebEnabled) "CAPTURING 3-SHOT AEB..." else "SAVING..."
+                      statusHudText.text = if (isAeb) "CAPTURING 3-SHOT AEB..." else "BURST ($count SHOTS)..."
                   }
 
                   session.captureBurst(requests, object : CameraCaptureSession.CaptureCallback() {
@@ -1188,10 +1455,39 @@ jobs:
 
                       contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { uri ->
                           contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                          val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
-                              inSampleSize = 16
-                          })
-                          runOnUiThread { thumbPreview.setImageBitmap(bmp) }
+
+                          if (shootingMode == 1) {
+                              val fullCaptured = decodeSampledBitmapFromUri(uri, 2048)
+                              if (fullCaptured != null) {
+                                  if (doubleExpFirstBitmap == null) {
+                                      doubleExpFirstBitmap = fullCaptured
+                                      runOnUiThread {
+                                          doubleExpGhostView.setImageBitmap(fullCaptured)
+                                          doubleExpGhostView.alpha = 0.42f
+                                          doubleExpGhostView.visibility = View.VISIBLE
+                                          updateCreativeModeBanner()
+                                      }
+                                  } else {
+                                      val first = doubleExpFirstBitmap!!
+                                      val merged = blendDoubleExposureBitmaps(first, fullCaptured, doubleExpBlendMode)
+                                      first.recycle()
+                                      fullCaptured.recycle()
+                                      doubleExpFirstBitmap = null
+                                      saveCompositeBitmapToGallery(merged, "DBLEXP")
+                                      merged.recycle()
+                                      runOnUiThread {
+                                          doubleExpGhostView.setImageBitmap(null)
+                                          doubleExpGhostView.visibility = View.GONE
+                                          updateCreativeModeBanner()
+                                      }
+                                  }
+                              }
+                          } else {
+                              val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+                                  inSampleSize = 16
+                              })
+                              runOnUiThread { thumbPreview.setImageBitmap(bmp) }
+                          }
                       }
                   } finally {
                       image.close()
@@ -1295,9 +1591,9 @@ jobs:
               }
 
               // =====================================================================
-              // PROSHOT V3.2 UI + IN-APP GALLERY OVERLAY
+              // PROSHOT V3.3 UI + DOUBLE EXPOSURE GHOST + GALLERY TOUCH SHIELD
               // =====================================================================
-              private fun buildProShotV32Interface(): View {
+              private fun buildProShotV33Interface(): View {
                   val outerFrame = FrameLayout(this).apply {
                       setBackgroundColor(Color.parseColor("#0B0A09"))
                   }
@@ -1334,9 +1630,8 @@ jobs:
                       closeCamera()
                       openCamera()
                   }
-                  aebBtn = makeChip("AEB", false) {
-                      aebEnabled = !aebEnabled
-                      styleChip(aebBtn, aebEnabled)
+                  modeChipBtn = makeChip(shootingModeOptions[shootingMode].first, shootingMode > 0) {
+                      showShootingModePickerDialog()
                   }
                   torchBtn = makeChip("TORCH", false) {
                       torchEnabled = !torchEnabled
@@ -1347,7 +1642,7 @@ jobs:
                       showGridPickerDialog()
                   }
 
-                  listOf(rawBtn, aspectBtn, aebBtn, torchBtn, gridBtn).forEachIndexed { i, b ->
+                  listOf(rawBtn, aspectBtn, modeChipBtn, torchBtn, gridBtn).forEachIndexed { i, b ->
                       b.gravity = Gravity.CENTER
                       row1.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                           if (i > 0) leftMargin = 8
@@ -1402,6 +1697,12 @@ jobs:
                       layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
                   }
 
+                  doubleExpGhostView = ImageView(this).apply {
+                      visibility = View.GONE
+                      scaleType = ImageView.ScaleType.CENTER_CROP
+                      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+                  }
+
                   peakingOverlay = FocusPeakingZebraOverlayView(this).apply {
                       visibility = View.GONE
                       layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
@@ -1434,10 +1735,60 @@ jobs:
                       }
                   }
 
+                  // Creative Mode Status Banner (Double Exposure / Light Trails / Intervalometer)
+                  modeBanner = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      visibility = View.GONE
+                      setPadding(20, 12, 20, 12)
+                      background = GradientDrawable().apply {
+                          cornerRadius = 16f
+                          setColor(Color.argb(215, 22, 21, 19))
+                          setStroke(2, Color.parseColor("#E09F5A"))
+                      }
+                      layoutParams = FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          Gravity.BOTTOM
+                      ).apply { setMargins(20, 0, 20, 20) }
+                  }
+
+                  modeBannerText = TextView(this).apply {
+                      text = ""
+                      setTextColor(Color.parseColor("#E09F5A"))
+                      textSize = 11f
+                      typeface = Typeface.MONOSPACE
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                  }
+
+                  modeBlendBtn = makeChip("SCREEN", true) {
+                      doubleExpBlendMode = (doubleExpBlendMode + 1) % 3
+                      updateCreativeModeBanner()
+                  }.apply {
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.WRAP_CONTENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT
+                      ).apply { leftMargin = 10 }
+                  }
+
+                  modeCancelBtn = makeChip("RESET", false) {
+                      resetCreativeModeState()
+                  }.apply {
+                      setTextColor(Color.parseColor("#EB5757"))
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.WRAP_CONTENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT
+                      ).apply { leftMargin = 10 }
+                  }
+
+                  modeBanner.addView(modeBannerText)
+                  modeBanner.addView(modeBlendBtn)
+                  modeBanner.addView(modeCancelBtn)
+
                   focusLoupeView = FocusLoupeView(this).apply {
                       visibility = View.GONE
                       layoutParams = FrameLayout.LayoutParams(220, 220, Gravity.BOTTOM or Gravity.END).apply {
-                          setMargins(0, 0, 24, 24)
+                          setMargins(0, 0, 24, 96)
                       }
                   }
 
@@ -1463,10 +1814,12 @@ jobs:
                   }
 
                   viewfinderContainer.addView(textureView)
+                  viewfinderContainer.addView(doubleExpGhostView)
                   viewfinderContainer.addView(peakingOverlay)
                   viewfinderContainer.addView(hudOverlay)
                   viewfinderContainer.addView(statusHudText)
                   viewfinderContainer.addView(rgbHistogramView)
+                  viewfinderContainer.addView(modeBanner)
                   viewfinderContainer.addView(focusLoupeView)
                   viewfinderContainer.addView(countdownText)
                   cameraRoot.addView(viewfinderContainer)
@@ -1642,10 +1995,13 @@ jobs:
                   outerFrame.addView(cameraRoot)
 
                   // =================================================================
-                  // FULL-SCREEN IN-APP GALLERY & EXIF DARKROOM OVERLAY
+                  // FULL-SCREEN IN-APP GALLERY (WITH TOUCH SHIELD TO FIX CLICK-THROUGH)
                   // =================================================================
                   galleryModal = FrameLayout(this).apply {
                       visibility = View.GONE
+                      isClickable = true
+                      isFocusable = true
+                      elevation = 24f
                       setBackgroundColor(Color.parseColor("#0A0908"))
                       layoutParams = FrameLayout.LayoutParams(
                           FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1655,6 +2011,7 @@ jobs:
 
                   val galleryLayout = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
+                      isClickable = true
                       layoutParams = FrameLayout.LayoutParams(
                           FrameLayout.LayoutParams.MATCH_PARENT,
                           FrameLayout.LayoutParams.MATCH_PARENT
@@ -1664,6 +2021,7 @@ jobs:
                   galleryTopBar = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
+                      isClickable = true
                       setBackgroundColor(Color.parseColor("#121110"))
                   }
 
@@ -1688,8 +2046,8 @@ jobs:
                   galleryTopBar.addView(galleryBadgeText)
                   galleryLayout.addView(galleryTopBar)
 
-                  // Center Zoomable Image + Prev/Next Buttons
                   val galleryCenter = FrameLayout(this).apply {
+                      isClickable = true
                       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
                   }
 
@@ -1735,10 +2093,10 @@ jobs:
                   galleryCenter.addView(nextBtn)
                   galleryLayout.addView(galleryCenter)
 
-                  // EXIF Metadata + Post-Shot RGB Histogram Drawer
                   galleryInfoDrawer = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
+                      isClickable = true
                       setPadding(24, 16, 24, 16)
                       setBackgroundColor(Color.parseColor("#161513"))
                   }
@@ -1776,10 +2134,10 @@ jobs:
                   galleryInfoDrawer.addView(galleryRgbHist)
                   galleryLayout.addView(galleryInfoDrawer)
 
-                  // Bottom Action Toolbar: INFO | SHARE | DELETE
                   galleryBottomBar = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER
+                      isClickable = true
                       setBackgroundColor(Color.parseColor("#121110"))
                   }
 
