@@ -60,8 +60,8 @@ jobs:
                   applicationId = "com.mahmoud.promanualcam"
                   minSdk = 29
                   targetSdk = 35
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 2
+                  versionName = "2.0"
               }
               buildTypes {
                   release {
@@ -107,7 +107,7 @@ jobs:
           </manifest>
           EOF
 
-      - name: Write MainActivity.kt
+      - name: Write MainActivity.kt (v2.0 ProShot Suite)
         run: |
           cat << 'EOF' > app/src/main/java/com/mahmoud/promanualcam/MainActivity.kt
           package com.mahmoud.promanualcam
@@ -115,41 +115,41 @@ jobs:
           import android.Manifest
           import android.content.ContentValues
           import android.content.Context
+          import android.content.Intent
           import android.content.pm.PackageManager
-          import android.graphics.Canvas
-          import android.graphics.Color
-          import android.graphics.ImageFormat
-          import android.graphics.Matrix
-          import android.graphics.Paint
-          import android.graphics.RectF
-          import android.graphics.SurfaceTexture
-          import android.graphics.Typeface
+          import android.graphics.*
           import android.graphics.drawable.GradientDrawable
+          import android.hardware.Sensor
+          import android.hardware.SensorEvent
+          import android.hardware.SensorEventListener
+          import android.hardware.SensorManager
           import android.hardware.camera2.*
+          import android.hardware.camera2.params.MeteringRectangle
           import android.media.Image
           import android.media.ImageReader
+          import android.net.Uri
           import android.os.Bundle
+          import android.os.CountDownTimer
           import android.os.Handler
           import android.os.HandlerThread
           import android.provider.MediaStore
           import android.util.Range
           import android.util.Size
-          import android.view.Gravity
-          import android.view.Surface
-          import android.view.TextureView
-          import android.view.View
-          import android.view.WindowManager
+          import android.view.*
           import android.widget.*
           import androidx.activity.result.contract.ActivityResultContracts
           import androidx.appcompat.app.AppCompatActivity
           import androidx.core.content.ContextCompat
           import java.text.SimpleDateFormat
           import java.util.*
-          import kotlin.math.max
+          import kotlin.math.*
 
-          class MainActivity : AppCompatActivity() {
+          class MainActivity : AppCompatActivity(), SensorEventListener {
 
               private lateinit var cameraManager: CameraManager
+              private lateinit var sensorManager: SensorManager
+              private var accelerometer: Sensor? = null
+
               private var cameraDevice: CameraDevice? = null
               private var captureSession: CameraCaptureSession? = null
               private var previewRequestBuilder: CaptureRequest.Builder? = null
@@ -157,60 +157,95 @@ jobs:
               private lateinit var backgroundThread: HandlerThread
               private lateinit var backgroundHandler: Handler
 
+              // Viewfinder & Overlays
+              private lateinit var viewfinderContainer: FrameLayout
               private lateinit var textureView: TextureView
-              private lateinit var gridOverlay: GridOverlayView
-              private lateinit var statusText: TextView
-              private lateinit var shutterBtn: View
-              private lateinit var rawToggleBtn: TextView
-              private lateinit var gridToggleBtn: TextView
+              private lateinit var peakingOverlay: FocusPeakingOverlayView
+              private lateinit var hudOverlay: ProHudOverlayView
+              private lateinit var histogramView: HistogramView
+              private lateinit var countdownText: TextView
 
+              // Top Bar Controls
+              private lateinit var statusHudText: TextView
+              private lateinit var rawBtn: TextView
+              private lateinit var aspectBtn: TextView
+              private lateinit var timerBtn: TextView
+              private lateinit var peakBtn: TextView
+              private lateinit var gridBtn: TextView
+
+              // Bottom Deck Controls
+              private lateinit var tabEv: TextView
               private lateinit var tabShutter: TextView
               private lateinit var tabIso: TextView
               private lateinit var tabFocus: TextView
               private lateinit var tabWb: TextView
-              private lateinit var activeSlider: SeekBar
-              private lateinit var activeValueText: TextView
-              private lateinit var autoBtn: TextView
-              private lateinit var wbRow: LinearLayout
+              private lateinit var activeValueLabel: TextView
+              private lateinit var autoResetBtn: TextView
+              private lateinit var dialSeekBar: SeekBar
+              private lateinit var wbPresetStrip: LinearLayout
 
+              // Bottom Action Row
+              private lateinit var thumbPreview: ImageView
+              private lateinit var shutterOuter: View
+              private lateinit var shutterInner: View
+              private lateinit var flipCamBtn: TextView
+
+              // Camera Streams
               private var jpegReader: ImageReader? = null
               private var rawReader: ImageReader? = null
-              private var cameraId: String = "0"
-              private lateinit var characteristics: CameraCharacteristics
-              private var previewSize: Size = Size(1920, 1080)
+              private var analysisReader: ImageReader? = null
 
+              private var cameraId: String = "0"
+              private var useFrontCamera = false
+              private lateinit var characteristics: CameraCharacteristics
+              private var previewSize: Size = Size(1920, 1440)
+
+              // Hardware Capabilities
               private var isoRange: Range<Int> = Range(100, 6400)
               private var exposureRange: Range<Long> = Range(250_000L, 4_000_000_000L)
+              private var evRange: Range<Int> = Range(-24, 24)
+              private var evStep: Float = 1f / 6f
               private var minFocusDistance: Float = 10.0f
               private var rawSupported: Boolean = false
 
+              // Manual Photography State
               private var activeTab = "SHUTTER"
               private var isAutoExposure = true
               private var isAutoFocus = true
+              private var evCompensationSteps = 0
               private var manualShutterNs: Long = 16_666_666L
               private var manualIso: Int = 200
               private var manualFocusDist: Float = 0.0f
               private var wbMode: Int = CaptureRequest.CONTROL_AWB_MODE_AUTO
-              private var captureRawEnabled = true
-              private var showGrid = true
 
+              // Pro Toggles
+              private var captureRaw = true
+              private var aspectMode = 0 // 0 = 4:3, 1 = 16:9, 2 = 1:1
+              private var timerSeconds = 0 // 0, 3, 10
+              private var peakingEnabled = false
+              private var gridMode = 1 // 0 = OFF, 1 = 3x3, 2 = GOLDEN RATIO
+              private var lastSavedUri: Uri? = null
+              private var activeTimer: CountDownTimer? = null
+
+              // RAW Capture Sync
               @Volatile private var latestRawImage: Image? = null
               @Volatile private var latestCaptureResult: TotalCaptureResult? = null
               @Volatile private var pendingTimestamp: String = ""
+              @Volatile private var lastAnalysisMs: Long = 0L
 
               private val shutterStops = listOf(
-                  Pair("1/4000s", 250_000L),
-                  Pair("1/2000s", 500_000L),
-                  Pair("1/1000s", 1_000_000L),
-                  Pair("1/500s", 2_000_000L),
-                  Pair("1/250s", 4_000_000L),
-                  Pair("1/125s", 8_000_000L),
-                  Pair("1/60s", 16_666_666L),
-                  Pair("1/30s", 33_333_333L),
-                  Pair("1/15s", 66_666_666L),
-                  Pair("1/8s", 125_000_000L),
-                  Pair("1/4s", 250_000_000L),
-                  Pair("1/2s", 500_000_000L),
+                  Pair("1/4000", 250_000L),
+                  Pair("1/2000", 500_000L),
+                  Pair("1/1000", 1_000_000L),
+                  Pair("1/500", 2_000_000L),
+                  Pair("1/250", 4_000_000L),
+                  Pair("1/125", 8_000_000L),
+                  Pair("1/60", 16_666_666L),
+                  Pair("1/30", 33_333_333L),
+                  Pair("1/15", 66_666_666L),
+                  Pair("1/8", 125_000_000L),
+                  Pair("1/4", 250_000_000L),
+                  Pair("1/2", 500_000_000L),
                   Pair("1s", 1_000_000_000L),
                   Pair("2s", 2_000_000_000L),
                   Pair("4s", 4_000_000_000L)
@@ -231,42 +266,61 @@ jobs:
               private val permissionLauncher = registerForActivityResult(
                   ActivityResultContracts.RequestPermission()
               ) { granted ->
-                  if (granted) {
-                      if (textureView.isAvailable) openCamera()
-                  } else {
-                      Toast.makeText(this, "Camera permission is required.", Toast.LENGTH_LONG).show()
-                  }
+                  if (granted && textureView.isAvailable) openCamera()
               }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                   cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-                  setContentView(buildProCameraUI())
-                  selectControlTab("SHUTTER")
+                  sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+                  accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+
+                  setContentView(buildProShotInterface())
+                  selectTab("SHUTTER")
               }
 
               override fun onResume() {
                   super.onResume()
                   startBackgroundThread()
+                  accelerometer?.let {
+                      sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+                  }
                   if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
                       == PackageManager.PERMISSION_GRANTED
                   ) {
                       if (textureView.isAvailable) openCamera()
-                      else textureView.surfaceTextureListener = surfaceTextureListener
+                      else textureView.surfaceTextureListener = surfaceListener
                   } else {
                       permissionLauncher.launch(Manifest.permission.CAMERA)
                   }
               }
 
               override fun onPause() {
+                  activeTimer?.cancel()
+                  sensorManager.unregisterListener(this)
                   closeCamera()
                   stopBackgroundThread()
                   super.onPause()
               }
 
+              // =====================================================================
+              // 2-AXIS SPIRIT LEVEL (ROLL & PITCH)
+              // =====================================================================
+              override fun onSensorChanged(event: SensorEvent?) {
+                  if (event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
+                  val ax = event.values[0]
+                  val ay = event.values[1]
+                  val az = event.values[2]
+                  val rollDeg = Math.toDegrees(atan2(ax.toDouble(), ay.toDouble())).toFloat()
+                  val pitchDeg = Math.toDegrees(atan2(az.toDouble(), sqrt((ax * ax + ay * ay).toDouble()))).toFloat()
+                  hudOverlay.updateLevel(rollDeg, pitchDeg)
+              }
+
+              override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
               private fun startBackgroundThread() {
-                  backgroundThread = HandlerThread("CameraBackground").also { it.start() }
+                  backgroundThread = HandlerThread("ProCamBg").also { it.start() }
                   backgroundHandler = Handler(backgroundThread.looper)
               }
 
@@ -275,18 +329,23 @@ jobs:
                   try { backgroundThread.join() } catch (_: InterruptedException) {}
               }
 
-              private val surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                  override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) { openCamera() }
-                  override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) { configureTransform(width, height) }
-                  override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
-                  override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+              private val surfaceListener = object : TextureView.SurfaceTextureListener {
+                  override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) { openCamera() }
+                  override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) { configureTransform(w, h) }
+                  override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
+                  override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
               }
 
+              // =====================================================================
+              // CAMERA2 ENGINE + REAL-TIME HISTOGRAM & FOCUS PEAKING ANALYZER
+              // =====================================================================
               private fun openCamera() {
                   try {
+                      val targetFacing = if (useFrontCamera) CameraCharacteristics.LENS_FACING_FRONT
+                      else CameraCharacteristics.LENS_FACING_BACK
+
                       cameraId = cameraManager.cameraIdList.firstOrNull { id ->
-                          cameraManager.getCameraCharacteristics(id)
-                              .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+                          cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == targetFacing
                       } ?: cameraManager.cameraIdList[0]
 
                       characteristics = cameraManager.getCameraCharacteristics(cameraId)
@@ -294,21 +353,23 @@ jobs:
 
                       characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { isoRange = it }
                       characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { exposureRange = it }
+                      characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)?.let { evRange = it }
+                      characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.let {
+                          evStep = it.toFloat()
+                      }
                       minFocusDistance = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 10.0f
 
-                      val capabilities = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
-                      rawSupported = capabilities.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)
+                      val caps = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+                      rawSupported = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)
 
+                      // Choose JPEG output matching aspect ratio
                       val jpegSizes = map.getOutputSizes(ImageFormat.JPEG)
-                      val bestJpeg = jpegSizes
-                          .filter { it.width * 3 == it.height * 4 }
-                          .maxByOrNull { it.width * it.height }
-                          ?: jpegSizes.maxByOrNull { it.width * it.height }!!
+                      val bestJpeg = pickSizeForAspect(jpegSizes, aspectMode)
 
                       jpegReader = ImageReader.newInstance(bestJpeg.width, bestJpeg.height, ImageFormat.JPEG, 2).apply {
                           setOnImageAvailableListener({ reader ->
-                              val image = reader.acquireNextImage() ?: return@setOnImageAvailableListener
-                              backgroundHandler.post { saveJpegImage(image) }
+                              val img = reader.acquireNextImage() ?: return@setOnImageAvailableListener
+                              backgroundHandler.post { saveJpeg(img) }
                           }, backgroundHandler)
                       }
 
@@ -327,12 +388,21 @@ jobs:
                           }
                       }
 
-                      val previewChoices = map.getOutputSizes(SurfaceTexture::class.java)
-                      previewSize = previewChoices
-                          .filter { it.width <= 1920 && it.width * 3 == it.height * 4 }
-                          .maxByOrNull { it.width * it.height }
-                          ?: previewChoices.first { it.width <= 1920 }
+                      // Low-res YUV stream for 15fps live Histogram & Focus Peaking
+                      analysisReader = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 2).apply {
+                          setOnImageAvailableListener({ reader ->
+                              val img = reader.acquireNextImage() ?: return@setOnImageAvailableListener
+                              val now = System.currentTimeMillis()
+                              if (now - lastAnalysisMs >= 70L) {
+                                  lastAnalysisMs = now
+                                  analyzeYuvFrame(img)
+                              }
+                              img.close()
+                          }, backgroundHandler)
+                      }
 
+                      val previewChoices = map.getOutputSizes(SurfaceTexture::class.java)
+                      previewSize = pickSizeForAspect(previewChoices.filter { it.width <= 1920 }.toTypedArray(), aspectMode)
                       configureTransform(textureView.width, textureView.height)
 
                       if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
@@ -341,49 +411,106 @@ jobs:
                           cameraManager.openCamera(cameraId, stateCallback, backgroundHandler)
                       }
                   } catch (e: Exception) {
-                      runOnUiThread { statusText.text = "Camera Error: ${e.message}" }
+                      runOnUiThread { statusHudText.text = "ERR: ${e.message}" }
+                  }
+              }
+
+              private fun pickSizeForAspect(sizes: Array<Size>, mode: Int): Size {
+                  val filtered = when (mode) {
+                      1 -> sizes.filter { abs((it.width.toFloat() / it.height) - (16f / 9f)) < 0.08f }
+                      2 -> sizes.filter { it.width == it.height }
+                      else -> sizes.filter { abs((it.width.toFloat() / it.height) - (4f / 3f)) < 0.08f }
+                  }
+                  return (if (filtered.isNotEmpty()) filtered else sizes.toList())
+                      .maxByOrNull { it.width * it.height } ?: sizes[0]
+              }
+
+              private fun analyzeYuvFrame(image: Image) {
+                  val plane = image.planes[0]
+                  val buf = plane.buffer
+                  val rowStride = plane.rowStride
+                  val w = image.width
+                  val h = image.height
+
+                  val bins = IntArray(64)
+                  val edgePoints = ArrayList<Float>(1200)
+                  var maxBin = 1
+
+                  // Sample every 2nd pixel for ultra-fast histogram + Sobel-like gradient peaking
+                  for (y in 2 until h - 2 step 2) {
+                      val rowOffset = y * rowStride
+                      val prevRow = (y - 2) * rowStride
+                      val nextRow = (y + 2) * rowStride
+                      for (x in 2 until w - 2 step 2) {
+                          val luma = buf.get(rowOffset + x).toInt() and 0xFF
+                          val b = luma shr 2
+                          bins[b]++
+                          if (bins[b] > maxBin) maxBin = bins[b]
+
+                          if (peakingEnabled) {
+                              val gx = abs((buf.get(rowOffset + x + 2).toInt() and 0xFF) - (buf.get(rowOffset + x - 2).toInt() and 0xFF))
+                              val gy = abs((buf.get(nextRow + x).toInt() and 0xFF) - (buf.get(prevRow + x).toInt() and 0xFF))
+                              if (gx + gy > 68 && edgePoints.size < 3600) {
+                                  // Rotate 90 deg clockwise for portrait display mapping
+                                  val nx = 1f - (y.toFloat() / h)
+                                  val ny = x.toFloat() / w
+                                  edgePoints.add(nx)
+                                  edgePoints.add(ny)
+                              }
+                          }
+                      }
+                  }
+
+                  val normBins = FloatArray(64) { bins[it].toFloat() / maxBin }
+                  val ptsArray = if (peakingEnabled) edgePoints.toFloatArray() else FloatArray(0)
+
+                  runOnUiThread {
+                      histogramView.updateHistogram(normBins)
+                      peakingOverlay.updatePeakingPoints(ptsArray)
                   }
               }
 
               private val stateCallback = object : CameraDevice.StateCallback() {
                   override fun onOpened(camera: CameraDevice) {
                       cameraDevice = camera
-                      createCameraPreviewSession()
+                      createPreviewSession()
                   }
                   override fun onDisconnected(camera: CameraDevice) { camera.close(); cameraDevice = null }
                   override fun onError(camera: CameraDevice, error: Int) { camera.close(); cameraDevice = null }
               }
 
-              private fun createCameraPreviewSession() {
+              private fun createPreviewSession() {
                   val device = cameraDevice ?: return
-                  val texture = textureView.surfaceTexture ?: return
-                  texture.setDefaultBufferSize(previewSize.width, previewSize.height)
-                  val previewSurface = Surface(texture)
+                  val st = textureView.surfaceTexture ?: return
+                  st.setDefaultBufferSize(previewSize.width, previewSize.height)
+                  val previewSurface = Surface(st)
 
-                  val targets = mutableListOf<Surface>(previewSurface, jpegReader!!.surface)
+                  val targets = mutableListOf(previewSurface, jpegReader!!.surface, analysisReader!!.surface)
                   rawReader?.surface?.let { targets.add(it) }
 
                   previewRequestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                       addTarget(previewSurface)
+                      addTarget(analysisReader!!.surface)
                   }
 
                   device.createCaptureSession(targets, object : CameraCaptureSession.StateCallback() {
                       override fun onConfigured(session: CameraCaptureSession) {
                           if (cameraDevice == null) return
                           captureSession = session
-                          applyManualSettingsToRequest(previewRequestBuilder!!)
                           updatePreview()
-                          runOnUiThread { updateHudReadout() }
+                          runOnUiThread { updateHudSummary() }
                       }
-                      override fun onConfigureFailed(session: CameraCaptureSession) {
-                          runOnUiThread { statusText.text = "Session config failed" }
-                      }
+                      override fun onConfigureFailed(session: CameraCaptureSession) {}
                   }, backgroundHandler)
               }
 
-              private fun applyManualSettingsToRequest(builder: CaptureRequest.Builder) {
+              private fun applyCameraParameters(builder: CaptureRequest.Builder) {
                   if (isAutoExposure) {
                       builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                      builder.set(
+                          CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                          evCompensationSteps.coerceIn(evRange.lower, evRange.upper)
+                      )
                   } else {
                       builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                       builder.set(CaptureRequest.SENSOR_SENSITIVITY, manualIso.coerceIn(isoRange.lower, isoRange.upper))
@@ -404,12 +531,69 @@ jobs:
                   val session = captureSession ?: return
                   val builder = previewRequestBuilder ?: return
                   try {
-                      applyManualSettingsToRequest(builder)
+                      applyCameraParameters(builder)
                       session.setRepeatingRequest(builder.build(), null, backgroundHandler)
                   } catch (_: Exception) {}
               }
 
-              private fun takePhoto() {
+              // =====================================================================
+              // TOUCH-TO-FOCUS & SPOT METERING
+              // =====================================================================
+              private fun handleTapToFocus(x: Float, y: Float) {
+                  val session = captureSession ?: return
+                  val builder = previewRequestBuilder ?: return
+                  val sensorArray = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+
+                  hudOverlay.showFocusReticle(x, y)
+
+                  val nx = (y / viewfinderContainer.height).coerceIn(0f, 1f)
+                  val ny = (1f - (x / viewfinderContainer.width)).coerceIn(0f, 1f)
+
+                  val halfSize = 140
+                  val cx = (nx * sensorArray.width()).toInt().coerceIn(halfSize, sensorArray.width() - halfSize)
+                  val cy = (ny * sensorArray.height()).toInt().coerceIn(halfSize, sensorArray.height() - halfSize)
+                  val rect = MeteringRectangle(cx - halfSize, cy - halfSize, halfSize * 2, halfSize * 2, 900)
+
+                  isAutoFocus = true
+                  selectTab(activeTab)
+                  updateHudSummary()
+
+                  try {
+                      builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                      builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(rect))
+                      if (isAutoExposure) {
+                          builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(rect))
+                      }
+                      builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                      session.capture(builder.build(), null, backgroundHandler)
+
+                      builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+                      session.setRepeatingRequest(builder.build(), null, backgroundHandler)
+                  } catch (_: Exception) {}
+              }
+
+              // =====================================================================
+              // SHUTTER & SELF-TIMER CAPTURE
+              // =====================================================================
+              private fun triggerShutter() {
+                  if (timerSeconds == 0) {
+                      captureStillNow()
+                      return
+                  }
+                  activeTimer?.cancel()
+                  countdownText.visibility = View.VISIBLE
+                  activeTimer = object : CountDownTimer(timerSeconds * 1000L, 250L) {
+                      override fun onTick(msLeft: Long) {
+                          countdownText.text = ((msLeft / 1000L) + 1).toString()
+                      }
+                      override fun onFinish() {
+                          countdownText.visibility = View.GONE
+                          captureStillNow()
+                      }
+                  }.start()
+              }
+
+              private fun captureStillNow() {
                   val device = cameraDevice ?: return
                   val session = captureSession ?: return
 
@@ -418,23 +602,24 @@ jobs:
                   latestRawImage = null
                   latestCaptureResult = null
 
-                  val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                  val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                       addTarget(jpegReader!!.surface)
-                      if (captureRawEnabled && rawSupported && rawReader != null) {
+                      if (captureRaw && rawSupported && rawReader != null) {
                           addTarget(rawReader!!.surface)
                       }
                       set(CaptureRequest.JPEG_QUALITY, 98.toByte())
                       set(CaptureRequest.JPEG_ORIENTATION, getJpegOrientation())
                   }
-
-                  applyManualSettingsToRequest(captureBuilder)
+                  applyCameraParameters(stillBuilder)
 
                   runOnUiThread {
-                      shutterBtn.alpha = 0.4f
-                      statusText.text = if (captureRawEnabled && rawSupported) "Capturing DNG + JPEG..." else "Capturing JPEG..."
+                      shutterInner.animate().scaleX(0.82f).scaleY(0.82f).setDuration(90).withEndAction {
+                          shutterInner.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                      }.start()
+                      statusHudText.text = if (captureRaw && rawSupported) "SAVING DNG + JPG..." else "SAVING JPG..."
                   }
 
-                  session.capture(captureBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
+                  session.capture(stillBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
                       override fun onCaptureCompleted(
                           session: CameraCaptureSession,
                           request: CaptureRequest,
@@ -442,15 +627,12 @@ jobs:
                       ) {
                           latestCaptureResult = result
                           tryWriteDngIfReady()
-                          runOnUiThread {
-                              shutterBtn.alpha = 1.0f
-                              updateHudReadout()
-                          }
+                          runOnUiThread { updateHudSummary() }
                       }
                   }, backgroundHandler)
               }
 
-              private fun saveJpegImage(image: Image) {
+              private fun saveJpeg(image: Image) {
                   try {
                       val buffer = image.planes[0].buffer
                       val bytes = ByteArray(buffer.remaining())
@@ -464,7 +646,12 @@ jobs:
                       }
 
                       contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { uri ->
-                          contentResolver.openOutputStream(uri)?.use { out -> out.write(bytes) }
+                          contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                          lastSavedUri = uri
+                          val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+                              inSampleSize = 16
+                          })
+                          runOnUiThread { thumbPreview.setImageBitmap(bmp) }
                       }
                   } finally {
                       image.close()
@@ -475,29 +662,19 @@ jobs:
               private fun tryWriteDngIfReady() {
                   val rawImg = latestRawImage ?: return
                   val result = latestCaptureResult ?: return
-
                   try {
-                      val dngCreator = DngCreator(characteristics, result)
-                      dngCreator.setOrientation(getExifOrientation())
-
-                      val filename = "PRO_${pendingTimestamp}.dng"
+                      val dng = DngCreator(characteristics, result)
+                      dng.setOrientation(getExifOrientation())
                       val values = ContentValues().apply {
-                          put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                          put(MediaStore.Images.Media.DISPLAY_NAME, "PRO_${pendingTimestamp}.dng")
                           put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
                           put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/ProManualCam")
                       }
-
                       contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { uri ->
-                          contentResolver.openOutputStream(uri)?.use { out -> dngCreator.writeImage(out, rawImg) }
+                          contentResolver.openOutputStream(uri)?.use { dng.writeImage(it, rawImg) }
                       }
-                      dngCreator.close()
-                      runOnUiThread {
-                          Toast.makeText(this, "Saved DNG + JPEG to DCIM/ProManualCam", Toast.LENGTH_SHORT).show()
-                      }
-                  } catch (e: Exception) {
-                      runOnUiThread {
-                          Toast.makeText(this, "DNG Error: ${e.message}", Toast.LENGTH_SHORT).show()
-                      }
+                      dng.close()
+                  } catch (_: Exception) {
                   } finally {
                       rawImg.close()
                       latestRawImage = null
@@ -519,12 +696,12 @@ jobs:
                   val matrix = Matrix()
                   val viewRect = RectF(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat())
                   val bufferRect = RectF(0f, 0f, previewSize.height.toFloat(), previewSize.width.toFloat())
-                  val centerX = viewRect.centerX()
-                  val centerY = viewRect.centerY()
-                  bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY())
+                  val cx = viewRect.centerX()
+                  val cy = viewRect.centerY()
+                  bufferRect.offset(cx - bufferRect.centerX(), cy - bufferRect.centerY())
                   matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
                   val scale = max(viewHeight.toFloat() / previewSize.width, viewWidth.toFloat() / previewSize.height)
-                  matrix.postScale(scale, scale, centerX, centerY)
+                  matrix.postScale(scale, scale, cx, cy)
                   textureView.setTransform(matrix)
               }
 
@@ -533,52 +710,70 @@ jobs:
                   cameraDevice?.close(); cameraDevice = null
                   jpegReader?.close(); jpegReader = null
                   rawReader?.close(); rawReader = null
+                  analysisReader?.close(); analysisReader = null
               }
 
-              private fun buildProCameraUI(): View {
+              // =====================================================================
+              // PROSHOT DARK-ROOM UI CONSTRUCTION
+              // =====================================================================
+              private fun buildProShotInterface(): View {
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(Color.parseColor("#0D0C0B"))
+                      setBackgroundColor(Color.parseColor("#0B0A09"))
                   }
 
+                  // 1. TOP TOOLBAR (Format | Aspect | Timer | Focus Peaking | Grid)
                   val topBar = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
-                      setPadding(36, 48, 36, 24)
-                      setBackgroundColor(Color.parseColor("#141312"))
+                      setPadding(24, 44, 24, 18)
+                      setBackgroundColor(Color.parseColor("#121110"))
                   }
 
-                  statusText = TextView(this).apply {
-                      text = "LEVEL_3 · AUTO"
-                      setTextColor(Color.parseColor("#E09F5A"))
-                      textSize = 12f
-                      typeface = Typeface.MONOSPACE
-                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                  rawBtn = makeChip("RAW+JPG", true) {
+                      captureRaw = !captureRaw
+                      rawBtn.text = if (captureRaw) "RAW+JPG" else "JPG"
+                      styleChip(rawBtn, captureRaw)
                   }
 
-                  rawToggleBtn = makePillButton("RAW+JPG", true) {
-                      captureRawEnabled = !captureRawEnabled
-                      updatePillStyle(rawToggleBtn, captureRawEnabled)
-                      rawToggleBtn.text = if (captureRawEnabled) "RAW+JPG" else "JPG ONLY"
+                  aspectBtn = makeChip("4:3", false) {
+                      aspectMode = (aspectMode + 1) % 3
+                      aspectBtn.text = when (aspectMode) { 1 -> "16:9"; 2 -> "1:1"; else -> "4:3" }
+                      hudOverlay.setAspectMask(aspectMode)
+                      closeCamera()
+                      openCamera()
                   }
 
-                  gridToggleBtn = makePillButton("GRID", true) {
-                      showGrid = !showGrid
-                      gridOverlay.visibility = if (showGrid) View.VISIBLE else View.GONE
-                      updatePillStyle(gridToggleBtn, showGrid)
-                  }.apply {
-                      layoutParams = LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.WRAP_CONTENT,
-                          LinearLayout.LayoutParams.WRAP_CONTENT
-                      ).apply { leftMargin = 16 }
+                  timerBtn = makeChip("OFF", false) {
+                      timerSeconds = when (timerSeconds) { 0 -> 3; 3 -> 10; else -> 0 }
+                      timerBtn.text = if (timerSeconds == 0) "TIMER" else "${timerSeconds}s"
+                      styleChip(timerBtn, timerSeconds > 0)
                   }
 
-                  topBar.addView(statusText)
-                  topBar.addView(rawToggleBtn)
-                  topBar.addView(gridToggleBtn)
+                  peakBtn = makeChip("PEAK", false) {
+                      peakingEnabled = !peakingEnabled
+                      peakingOverlay.visibility = if (peakingEnabled) View.VISIBLE else View.GONE
+                      styleChip(peakBtn, peakingEnabled)
+                  }
+
+                  gridBtn = makeChip("3x3", true) {
+                      gridMode = (gridMode + 1) % 3
+                      gridBtn.text = when (gridMode) { 1 -> "3x3"; 2 -> "PHI"; else -> "GRID" }
+                      styleChip(gridBtn, gridMode > 0)
+                      hudOverlay.setGridMode(gridMode)
+                  }
+
+                  listOf(rawBtn, aspectBtn, timerBtn, peakBtn, gridBtn).forEachIndexed { i, btn ->
+                      val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                          if (i > 0) leftMargin = 10
+                      }
+                      btn.gravity = Gravity.CENTER
+                      topBar.addView(btn, lp)
+                  }
                   root.addView(topBar)
 
-                  val viewfinderFrame = FrameLayout(this).apply {
+                  // 2. LIVE VIEWFINDER + HISTOGRAM + SPIRIT LEVEL + PEAKING
+                  viewfinderContainer = FrameLayout(this).apply {
                       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
                       setBackgroundColor(Color.BLACK)
                   }
@@ -586,268 +781,542 @@ jobs:
                   textureView = TextureView(this).apply {
                       layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
                   }
-                  gridOverlay = GridOverlayView(this).apply {
+
+                  peakingOverlay = FocusPeakingOverlayView(this).apply {
+                      visibility = View.GONE
                       layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
                   }
 
-                  viewfinderFrame.addView(textureView)
-                  viewfinderFrame.addView(gridOverlay)
-                  root.addView(viewfinderFrame)
-
-                  val controlDeck = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(36, 24, 36, 48)
-                      setBackgroundColor(Color.parseColor("#141312"))
+                  hudOverlay = ProHudOverlayView(this).apply {
+                      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
                   }
 
-                  val sliderHeader = LinearLayout(this).apply {
+                  // Top-left Live Exposure Readout + Top-right Live Histogram
+                  statusHudText = TextView(this).apply {
+                      text = "LEVEL_3 · AE · AF"
+                      setTextColor(Color.parseColor("#F5F3EF"))
+                      textSize = 11f
+                      typeface = Typeface.MONOSPACE
+                      setPadding(18, 10, 18, 10)
+                      background = GradientDrawable().apply {
+                          cornerRadius = 12f
+                          setColor(Color.argb(145, 18, 17, 16))
+                      }
+                      layoutParams = FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          Gravity.TOP or Gravity.START
+                      ).apply { setMargins(24, 24, 0, 0) }
+                  }
+
+                  histogramView = HistogramView(this).apply {
+                      layoutParams = FrameLayout.LayoutParams(230, 105, Gravity.TOP or Gravity.END).apply {
+                          setMargins(0, 24, 24, 0)
+                      }
+                  }
+
+                  countdownText = TextView(this).apply {
+                      text = ""
+                      textSize = 72f
+                      typeface = Typeface.MONOSPACE
+                      setTextColor(Color.parseColor("#E09F5A"))
+                      visibility = View.GONE
+                      layoutParams = FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          Gravity.CENTER
+                      )
+                  }
+
+                  viewfinderContainer.setOnTouchListener { _, event ->
+                      if (event.action == MotionEvent.ACTION_UP) {
+                          handleTapToFocus(event.x, event.y)
+                      }
+                      true
+                  }
+
+                  viewfinderContainer.addView(textureView)
+                  viewfinderContainer.addView(peakingOverlay)
+                  viewfinderContainer.addView(hudOverlay)
+                  viewfinderContainer.addView(statusHudText)
+                  viewfinderContainer.addView(histogramView)
+                  viewfinderContainer.addView(countdownText)
+                  root.addView(viewfinderContainer)
+
+                  // 3. BOTTOM PRO DIAL CONSOLE
+                  val bottomDeck = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(28, 20, 28, 40)
+                      setBackgroundColor(Color.parseColor("#121110"))
+                  }
+
+                  // Value Readout + Auto Reset Pill
+                  val readoutRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
-                      setPadding(0, 0, 0, 12)
+                      setPadding(4, 0, 4, 8)
                   }
 
-                  activeValueText = TextView(this).apply {
-                      text = "AUTO"
-                      setTextColor(Color.WHITE)
-                      textSize = 14f
+                  activeValueLabel = TextView(this).apply {
+                      text = "SHUTTER: AUTO"
+                      setTextColor(Color.parseColor("#F5F3EF"))
+                      textSize = 13f
                       typeface = Typeface.MONOSPACE
                       layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                   }
 
-                  autoBtn = makePillButton("AUTO", true) { toggleAutoForActiveTab() }
+                  autoResetBtn = makeChip("AUTO", true) { resetActiveDialToAuto() }
 
-                  sliderHeader.addView(activeValueText)
-                  sliderHeader.addView(autoBtn)
-                  controlDeck.addView(sliderHeader)
+                  readoutRow.addView(activeValueLabel)
+                  readoutRow.addView(autoResetBtn)
+                  bottomDeck.addView(readoutRow)
 
-                  activeSlider = SeekBar(this).apply {
-                      max = shutterStops.size - 1
-                      progress = 6
-                      setPadding(0, 16, 0, 24)
+                  // Tactile SeekBar Dial
+                  dialSeekBar = SeekBar(this).apply {
+                      setPadding(8, 14, 8, 20)
                       setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                          override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                              if (fromUser) handleSliderChange(progress)
+                          override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                              if (fromUser) onDialMoved(p)
                           }
                           override fun onStartTrackingTouch(sb: SeekBar?) {}
                           override fun onStopTrackingTouch(sb: SeekBar?) {}
                       })
                   }
-                  controlDeck.addView(activeSlider)
+                  bottomDeck.addView(dialSeekBar)
 
-                  wbRow = LinearLayout(this).apply {
+                  // White Balance Preset Bar
+                  wbPresetStrip = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER
                       visibility = View.GONE
-                      setPadding(0, 8, 0, 24)
+                      setPadding(0, 6, 0, 20)
                   }
                   wbPresets.forEach { (label, mode) ->
-                      val btn = TextView(this).apply {
+                      val wbBtn = TextView(this).apply {
                           text = label
                           textSize = 11f
                           typeface = Typeface.MONOSPACE
-                          setTextColor(Color.WHITE)
-                          setPadding(18, 12, 18, 12)
+                          setTextColor(Color.parseColor("#F5F3EF"))
+                          gravity = Gravity.CENTER
+                          layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                          setPadding(0, 12, 0, 12)
                           setOnClickListener {
                               wbMode = mode
-                              activeValueText.text = "WB: $label"
+                              activeValueLabel.text = "WB: $label"
                               updatePreview()
-                              updateHudReadout()
+                              updateHudSummary()
                           }
                       }
-                      wbRow.addView(btn)
+                      wbPresetStrip.addView(wbBtn)
                   }
-                  controlDeck.addView(wbRow)
+                  bottomDeck.addView(wbPresetStrip)
 
-                  val tabRow = LinearLayout(this).apply {
+                  // 5 Parameter Mode Tabs: EV | S | ISO | MF | WB
+                  val paramTabs = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
-                      gravity = Gravity.CENTER
-                      setPadding(0, 8, 0, 28)
+                      setPadding(0, 4, 0, 24)
+                  }
+                  tabEv = makeParamTab("EV") { selectTab("EV") }
+                  tabShutter = makeParamTab("S") { selectTab("SHUTTER") }
+                  tabIso = makeParamTab("ISO") { selectTab("ISO") }
+                  tabFocus = makeParamTab("MF") { selectTab("FOCUS") }
+                  tabWb = makeParamTab("WB") { selectTab("WB") }
+
+                  listOf(tabEv, tabShutter, tabIso, tabFocus, tabWb).forEach { paramTabs.addView(it) }
+                  bottomDeck.addView(paramTabs)
+
+                  // Bottom Shutter Deck: [Last Photo Thumbnail]  [Shutter]  [Flip Camera]
+                  val actionRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
                   }
 
-                  tabShutter = makeTabButton("S") { selectControlTab("SHUTTER") }
-                  tabIso = makeTabButton("ISO") { selectControlTab("ISO") }
-                  tabFocus = makeTabButton("MF") { selectControlTab("FOCUS") }
-                  tabWb = makeTabButton("WB") { selectControlTab("WB") }
-
-                  tabRow.addView(tabShutter)
-                  tabRow.addView(tabIso)
-                  tabRow.addView(tabFocus)
-                  tabRow.addView(tabWb)
-                  controlDeck.addView(tabRow)
-
-                  val shutterContainer = FrameLayout(this).apply {
-                      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                  val thumbSlot = FrameLayout(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                   }
+                  thumbPreview = ImageView(this).apply {
+                      layoutParams = FrameLayout.LayoutParams(116, 116, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                          leftMargin = 16
+                      }
+                      scaleType = ImageView.ScaleType.CENTER_CROP
+                      background = GradientDrawable().apply {
+                          cornerRadius = 20f
+                          setStroke(3, Color.parseColor("#3A3733"))
+                          setColor(Color.parseColor("#1D1B19"))
+                      }
+                      clipToOutline = true
+                      setOnClickListener {
+                          lastSavedUri?.let { uri ->
+                              startActivity(Intent(Intent.ACTION_VIEW).apply {
+                                  setDataAndType(uri, "image/jpeg")
+                                  addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                              })
+                          }
+                      }
+                  }
+                  thumbSlot.addView(thumbPreview)
 
-                  val outerRing = View(this).apply {
-                      layoutParams = FrameLayout.LayoutParams(188, 188, Gravity.CENTER)
+                  val shutterSlot = FrameLayout(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(184, 184)
+                  }
+                  shutterOuter = View(this).apply {
+                      layoutParams = FrameLayout.LayoutParams(184, 184, Gravity.CENTER)
                       background = GradientDrawable().apply {
                           shape = GradientDrawable.OVAL
-                          setStroke(6, Color.WHITE)
+                          setStroke(6, Color.parseColor("#F5F3EF"))
                           setColor(Color.TRANSPARENT)
                       }
                   }
-
-                  shutterBtn = View(this).apply {
-                      layoutParams = FrameLayout.LayoutParams(152, 152, Gravity.CENTER)
+                  shutterInner = View(this).apply {
+                      layoutParams = FrameLayout.LayoutParams(148, 148, Gravity.CENTER)
                       background = GradientDrawable().apply {
                           shape = GradientDrawable.OVAL
                           setColor(Color.parseColor("#F5F3EF"))
                       }
-                      setOnClickListener { takePhoto() }
+                      setOnClickListener { triggerShutter() }
                   }
+                  shutterSlot.addView(shutterOuter)
+                  shutterSlot.addView(shutterInner)
 
-                  shutterContainer.addView(outerRing)
-                  shutterContainer.addView(shutterBtn)
-                  controlDeck.addView(shutterContainer)
+                  val flipSlot = FrameLayout(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                  }
+                  flipCamBtn = TextView(this).apply {
+                      text = "CAM 0"
+                      textSize = 11f
+                      typeface = Typeface.MONOSPACE
+                      setTextColor(Color.parseColor("#F5F3EF"))
+                      gravity = Gravity.CENTER
+                      layoutParams = FrameLayout.LayoutParams(116, 116, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+                          rightMargin = 16
+                      }
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setStroke(3, Color.parseColor("#3A3733"))
+                          setColor(Color.parseColor("#1D1B19"))
+                      }
+                      setOnClickListener {
+                          useFrontCamera = !useFrontCamera
+                          flipCamBtn.text = if (useFrontCamera) "CAM 1" else "CAM 0"
+                          closeCamera()
+                          openCamera()
+                      }
+                  }
+                  flipSlot.addView(flipCamBtn)
 
-                  root.addView(controlDeck)
+                  actionRow.addView(thumbSlot)
+                  actionRow.addView(shutterSlot)
+                  actionRow.addView(flipSlot)
+                  bottomDeck.addView(actionRow)
+
+                  root.addView(bottomDeck)
                   return root
               }
 
-              private fun selectControlTab(tab: String) {
+              private fun selectTab(tab: String) {
                   activeTab = tab
                   listOf(
+                      Pair("EV", tabEv),
                       Pair("SHUTTER", tabShutter),
                       Pair("ISO", tabIso),
                       Pair("FOCUS", tabFocus),
                       Pair("WB", tabWb)
                   ).forEach { (key, view) ->
-                      view.setTextColor(if (key == tab) Color.parseColor("#E09F5A") else Color.parseColor("#9E9990"))
+                      view.setTextColor(if (key == tab) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
                   }
 
                   when (tab) {
+                      "EV" -> {
+                          wbPresetStrip.visibility = View.GONE
+                          dialSeekBar.visibility = View.VISIBLE
+                          autoResetBtn.visibility = View.VISIBLE
+                          dialSeekBar.max = 24 // -2.0 EV to +2.0 EV in 1/6 steps (total 25 positions)
+                          dialSeekBar.progress = (evCompensationSteps + 12).coerceIn(0, 24)
+                          styleChip(autoResetBtn, evCompensationSteps == 0)
+                          val evVal = evCompensationSteps * evStep
+                          activeValueLabel.text = String.format(Locale.US, "EXPOSURE COMP: %+.1f EV", evVal)
+                      }
                       "SHUTTER" -> {
-                          wbRow.visibility = View.GONE
-                          activeSlider.visibility = View.VISIBLE
-                          autoBtn.visibility = View.VISIBLE
-                          activeSlider.max = shutterStops.size - 1
+                          wbPresetStrip.visibility = View.GONE
+                          dialSeekBar.visibility = View.VISIBLE
+                          autoResetBtn.visibility = View.VISIBLE
+                          dialSeekBar.max = shutterStops.size - 1
                           val idx = shutterStops.indexOfFirst { it.second == manualShutterNs }.let { if (it >= 0) it else 6 }
-                          activeSlider.progress = idx
-                          updatePillStyle(autoBtn, isAutoExposure)
-                          activeValueText.text = if (isAutoExposure) "SHUTTER: AUTO" else "SHUTTER: ${shutterStops[idx].first}"
+                          dialSeekBar.progress = idx
+                          styleChip(autoResetBtn, isAutoExposure)
+                          activeValueLabel.text = if (isAutoExposure) "SHUTTER: AUTO" else "SHUTTER: ${shutterStops[idx].first}s"
                       }
                       "ISO" -> {
-                          wbRow.visibility = View.GONE
-                          activeSlider.visibility = View.VISIBLE
-                          autoBtn.visibility = View.VISIBLE
-                          activeSlider.max = isoStops.size - 1
+                          wbPresetStrip.visibility = View.GONE
+                          dialSeekBar.visibility = View.VISIBLE
+                          autoResetBtn.visibility = View.VISIBLE
+                          dialSeekBar.max = isoStops.size - 1
                           val idx = isoStops.indexOf(manualIso).let { if (it >= 0) it else 2 }
-                          activeSlider.progress = idx
-                          updatePillStyle(autoBtn, isAutoExposure)
-                          activeValueText.text = if (isAutoExposure) "ISO: AUTO" else "ISO: ${isoStops[idx]}"
+                          dialSeekBar.progress = idx
+                          styleChip(autoResetBtn, isAutoExposure)
+                          activeValueLabel.text = if (isAutoExposure) "ISO: AUTO" else "ISO: ${isoStops[idx]}"
                       }
                       "FOCUS" -> {
-                          wbRow.visibility = View.GONE
-                          activeSlider.visibility = View.VISIBLE
-                          autoBtn.visibility = View.VISIBLE
-                          activeSlider.max = 100
-                          activeSlider.progress = ((manualFocusDist / max(0.1f, minFocusDistance)) * 100).toInt().coerceIn(0, 100)
-                          updatePillStyle(autoBtn, isAutoFocus)
-                          activeValueText.text = if (isAutoFocus) "FOCUS: AUTO (AF)" else "FOCUS: MANUAL (${activeSlider.progress}%)"
+                          wbPresetStrip.visibility = View.GONE
+                          dialSeekBar.visibility = View.VISIBLE
+                          autoResetBtn.visibility = View.VISIBLE
+                          dialSeekBar.max = 100
+                          dialSeekBar.progress = ((manualFocusDist / max(0.1f, minFocusDistance)) * 100).toInt().coerceIn(0, 100)
+                          styleChip(autoResetBtn, isAutoFocus)
+                          activeValueLabel.text = if (isAutoFocus) "FOCUS: AUTO (AF)" else "FOCUS: MANUAL (${dialSeekBar.progress}%)"
                       }
                       "WB" -> {
-                          activeSlider.visibility = View.GONE
-                          autoBtn.visibility = View.GONE
-                          wbRow.visibility = View.VISIBLE
-                          val currentLabel = wbPresets.firstOrNull { it.second == wbMode }?.first ?: "AWB"
-                          activeValueText.text = "WHITE BALANCE: $currentLabel"
+                          dialSeekBar.visibility = View.GONE
+                          autoResetBtn.visibility = View.GONE
+                          wbPresetStrip.visibility = View.VISIBLE
+                          val cur = wbPresets.firstOrNull { it.second == wbMode }?.first ?: "AWB"
+                          activeValueLabel.text = "WHITE BALANCE: $cur"
                       }
                   }
               }
 
-              private fun handleSliderChange(progress: Int) {
+              private fun onDialMoved(progress: Int) {
                   when (activeTab) {
+                      "EV" -> {
+                          isAutoExposure = true
+                          evCompensationSteps = progress - 12
+                          val evVal = evCompensationSteps * evStep
+                          activeValueLabel.text = String.format(Locale.US, "EXPOSURE COMP: %+.1f EV", evVal)
+                          styleChip(autoResetBtn, evCompensationSteps == 0)
+                      }
                       "SHUTTER" -> {
                           isAutoExposure = false
                           manualShutterNs = shutterStops[progress].second
-                          activeValueText.text = "SHUTTER: ${shutterStops[progress].first}"
-                          updatePillStyle(autoBtn, false)
+                          activeValueLabel.text = "SHUTTER: ${shutterStops[progress].first}s"
+                          styleChip(autoResetBtn, false)
                       }
                       "ISO" -> {
                           isAutoExposure = false
                           manualIso = isoStops[progress]
-                          activeValueText.text = "ISO: $manualIso"
-                          updatePillStyle(autoBtn, false)
+                          activeValueLabel.text = "ISO: $manualIso"
+                          styleChip(autoResetBtn, false)
                       }
                       "FOCUS" -> {
                           isAutoFocus = false
                           manualFocusDist = (progress / 100f) * minFocusDistance
-                          val label = if (progress == 0) "INFINITY" else "$progress%"
-                          activeValueText.text = "FOCUS: $label"
-                          updatePillStyle(autoBtn, false)
+                          activeValueLabel.text = if (progress == 0) "FOCUS: INFINITY" else "FOCUS: $progress%"
+                          styleChip(autoResetBtn, false)
                       }
                   }
                   updatePreview()
-                  updateHudReadout()
+                  updateHudSummary()
               }
 
-              private fun toggleAutoForActiveTab() {
+              private fun resetActiveDialToAuto() {
                   when (activeTab) {
-                      "SHUTTER", "ISO" -> {
-                          isAutoExposure = !isAutoExposure
-                          updatePillStyle(autoBtn, isAutoExposure)
-                          selectControlTab(activeTab)
-                      }
-                      "FOCUS" -> {
-                          isAutoFocus = !isAutoFocus
-                          updatePillStyle(autoBtn, isAutoFocus)
-                          selectControlTab("FOCUS")
-                      }
+                      "EV" -> { evCompensationSteps = 0; selectTab("EV") }
+                      "SHUTTER", "ISO" -> { isAutoExposure = !isAutoExposure; selectTab(activeTab) }
+                      "FOCUS" -> { isAutoFocus = !isAutoFocus; selectTab("FOCUS") }
                   }
                   updatePreview()
-                  updateHudReadout()
+                  updateHudSummary()
               }
 
-              private fun updateHudReadout() {
-                  val expStr = if (isAutoExposure) "AE-AUTO" else {
-                      val sLabel = shutterStops.firstOrNull { it.second == manualShutterNs }?.first ?: "M"
-                      "$sLabel · ISO $manualIso"
+              private fun updateHudSummary() {
+                  val expStr = if (isAutoExposure) {
+                      String.format(Locale.US, "AE %+.1fEV", evCompensationSteps * evStep)
+                  } else {
+                      val s = shutterStops.firstOrNull { it.second == manualShutterNs }?.first ?: "M"
+                      "${s}s · ISO $manualIso"
                   }
-                  val focusStr = if (isAutoFocus) "AF" else "MF"
-                  statusText.text = "$expStr · $focusStr"
+                  val afStr = if (isAutoFocus) "AF" else "MF"
+                  val wbStr = wbPresets.firstOrNull { it.second == wbMode }?.first ?: "AWB"
+                  statusHudText.text = "$expStr · $afStr · $wbStr"
               }
 
-              private fun makePillButton(label: String, active: Boolean, onClick: () -> Unit): TextView = TextView(this).apply {
+              private fun makeChip(label: String, active: Boolean, onClick: () -> Unit): TextView = TextView(this).apply {
                   text = label
-                  textSize = 11f
+                  textSize = 10f
                   typeface = Typeface.MONOSPACE
-                  setPadding(24, 10, 24, 10)
-                  updatePillStyle(this, active)
+                  setPadding(16, 10, 16, 10)
+                  styleChip(this, active)
                   setOnClickListener { onClick() }
               }
 
-              private fun updatePillStyle(view: TextView, active: Boolean) {
-                  view.setTextColor(if (active) Color.BLACK else Color.parseColor("#CFCBC4"))
-                  view.background = GradientDrawable().apply {
+              private fun styleChip(v: TextView, active: Boolean) {
+                  v.setTextColor(if (active) Color.BLACK else Color.parseColor("#CFCBC4"))
+                  v.background = GradientDrawable().apply {
                       cornerRadius = 999f
-                      setColor(if (active) Color.parseColor("#E09F5A") else Color.parseColor("#262422"))
+                      setColor(if (active) Color.parseColor("#E09F5A") else Color.parseColor("#22201E"))
                   }
               }
 
-              private fun makeTabButton(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+              private fun makeParamTab(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
                   text = label
                   textSize = 13f
                   typeface = Typeface.MONOSPACE
                   gravity = Gravity.CENTER
                   layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                  setPadding(0, 14, 0, 14)
+                  setPadding(0, 12, 0, 12)
                   setOnClickListener { onClick() }
               }
 
-              private class GridOverlayView(context: Context) : View(context) {
-                  private val paint = Paint().apply {
-                      color = Color.argb(85, 255, 255, 255)
-                      strokeWidth = 2f
+              // =====================================================================
+              // CUSTOM PRO GRAPHICS: HISTOGRAM, FOCUS PEAKING & SPIRIT LEVEL HUD
+              // =====================================================================
+              private class HistogramView(context: Context) : View(context) {
+                  private var bins = FloatArray(64)
+                  private val bgPaint = Paint().apply { color = Color.argb(145, 18, 17, 16) }
+                  private val fillPaint = Paint().apply {
+                      color = Color.argb(175, 224, 159, 90)
+                      style = Paint.Style.FILL
                   }
+                  private val linePaint = Paint().apply {
+                      color = Color.parseColor("#F5F3EF")
+                      strokeWidth = 2f
+                      style = Paint.Style.STROKE
+                  }
+                  private val path = Path()
+
+                  fun updateHistogram(newBins: FloatArray) {
+                      bins = newBins
+                      invalidate()
+                  }
+
                   override fun onDraw(canvas: Canvas) {
                       super.onDraw(canvas)
                       val w = width.toFloat()
                       val h = height.toFloat()
-                      canvas.drawLine(w / 3f, 0f, w / 3f, h, paint)
-                      canvas.drawLine(2f * w / 3f, 0f, 2f * w / 3f, h, paint)
-                      canvas.drawLine(0f, h / 3f, w, h / 3f, paint)
-                      canvas.drawLine(0f, 2f * h / 3f, w, 2f * h / 3f, paint)
+                      canvas.drawRoundRect(0f, 0f, w, h, 14f, 14f, bgPaint)
+                      if (bins.isEmpty()) return
+
+                      path.reset()
+                      path.moveTo(0f, h)
+                      val step = w / (bins.size - 1)
+                      for (i in bins.indices) {
+                          val x = i * step
+                          val y = h - (bins[i].coerceIn(0f, 1f) * (h - 14f))
+                          path.lineTo(x, y)
+                      }
+                      path.lineTo(w, h)
+                      path.close()
+                      canvas.drawPath(path, fillPaint)
+                      canvas.drawPath(path, linePaint)
+                  }
+              }
+
+              private class FocusPeakingOverlayView(context: Context) : View(context) {
+                  private var pts = FloatArray(0)
+                  private val peakPaint = Paint().apply {
+                      color = Color.argb(210, 224, 159, 90)
+                      strokeWidth = 3.5f
+                      strokeCap = Paint.Cap.ROUND
+                  }
+
+                  fun updatePeakingPoints(normalizedPairs: FloatArray) {
+                      pts = normalizedPairs
+                      invalidate()
+                  }
+
+                  override fun onDraw(canvas: Canvas) {
+                      super.onDraw(canvas)
+                      if (pts.isEmpty()) return
+                      val w = width.toFloat()
+                      val h = height.toFloat()
+                      val scaled = FloatArray(pts.size)
+                      var i = 0
+                      while (i < pts.size - 1) {
+                          scaled[i] = pts[i] * w
+                          scaled[i + 1] = pts[i + 1] * h
+                          i += 2
+                      }
+                      canvas.drawPoints(scaled, peakPaint)
+                  }
+              }
+
+              private class ProHudOverlayView(context: Context) : View(context) {
+                  private var gridMode = 1 // 0=OFF, 1=3x3, 2=Golden Ratio
+                  private var aspectMode = 0 // 0=4:3, 1=16:9, 2=1:1
+                  private var rollDeg = 0f
+                  private var pitchDeg = 0f
+                  private var reticleX = -1f
+                  private var reticleY = -1f
+                  private var reticleAlpha = 0
+
+                  private val gridPaint = Paint().apply {
+                      color = Color.argb(75, 255, 255, 255)
+                      strokeWidth = 1.8f
+                  }
+                  private val maskPaint = Paint().apply { color = Color.argb(190, 0, 0, 0) }
+                  private val levelPaint = Paint().apply {
+                      strokeWidth = 3.5f
+                      strokeCap = Paint.Cap.ROUND
+                  }
+                  private val reticlePaint = Paint().apply {
+                      style = Paint.Style.STROKE
+                      strokeWidth = 3f
+                  }
+
+                  fun setGridMode(m: Int) { gridMode = m; invalidate() }
+                  fun setAspectMask(m: Int) { aspectMode = m; invalidate() }
+
+                  fun updateLevel(roll: Float, pitch: Float) {
+                      rollDeg = roll
+                      pitchDeg = pitch
+                      invalidate()
+                  }
+
+                  fun showFocusReticle(x: Float, y: Float) {
+                      reticleX = x
+                      reticleY = y
+                      reticleAlpha = 255
+                      invalidate()
+                      postDelayed({ reticleAlpha = 0; invalidate() }, 1400L)
+                  }
+
+                  override fun onDraw(canvas: Canvas) {
+                      super.onDraw(canvas)
+                      val w = width.toFloat()
+                      val h = height.toFloat()
+
+                      // 1. Aspect Ratio Letterbox Guide (1:1 Square crop preview)
+                      if (aspectMode == 2 && h > w) {
+                          val bar = (h - w) / 2f
+                          canvas.drawRect(0f, 0f, w, bar, maskPaint)
+                          canvas.drawRect(0f, h - bar, w, h, maskPaint)
+                      }
+
+                      // 2. Composition Grid (Rule of Thirds or Golden Ratio 1:0.618:1)
+                      if (gridMode == 1) {
+                          canvas.drawLine(w / 3f, 0f, w / 3f, h, gridPaint)
+                          canvas.drawLine(2f * w / 3f, 0f, 2f * w / 3f, h, gridPaint)
+                          canvas.drawLine(0f, h / 3f, w, h / 3f, gridPaint)
+                          canvas.drawLine(0f, 2f * h / 3f, w, 2f * h / 3f, gridPaint)
+                      } else if (gridMode == 2) {
+                          val p1 = 0.382f
+                          val p2 = 0.618f
+                          canvas.drawLine(w * p1, 0f, w * p1, h, gridPaint)
+                          canvas.drawLine(w * p2, 0f, w * p2, h, gridPaint)
+                          canvas.drawLine(0f, h * p1, w, h * p1, gridPaint)
+                          canvas.drawLine(0f, h * p2, w, h * p2, gridPaint)
+                      }
+
+                      // 3. Center 2-Axis Spirit Level
+                      val cx = w / 2f
+                      val cy = h / 2f
+                      val isLevel = abs(rollDeg) < 1.2f
+                      levelPaint.color = if (isLevel) Color.parseColor("#6FCF97") else Color.argb(170, 255, 255, 255)
+
+                      // Outer reference ticks
+                      canvas.drawLine(cx - 110f, cy, cx - 75f, cy, levelPaint)
+                      canvas.drawLine(cx + 75f, cy, cx + 110f, cy, levelPaint)
+
+                      // Rotating horizon bar
+                      canvas.save()
+                      canvas.rotate(-rollDeg.coerceIn(-45f, 45f), cx, cy)
+                      canvas.drawLine(cx - 60f, cy, cx + 60f, cy, levelPaint)
+                      canvas.restore()
+
+                      // 4. Touch-to-Focus Reticle
+                      if (reticleAlpha > 0 && reticleX >= 0f) {
+                          reticlePaint.color = Color.argb(reticleAlpha, 224, 159, 90)
+                          canvas.drawRect(reticleX - 55f, reticleY - 55f, reticleX + 55f, reticleY + 55f, reticlePaint)
+                      }
                   }
               }
           }
