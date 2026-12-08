@@ -60,8 +60,8 @@ jobs:
                   applicationId = "com.mahmoud.promanualcam"
                   minSdk = 29
                   targetSdk = 35
-                  versionCode = 6
-                  versionName = "3.3"
+                  versionCode = 7
+                  versionName = "3.4"
               }
               buildTypes {
                   release {
@@ -109,7 +109,7 @@ jobs:
           </manifest>
           EOF
 
-      - name: Write MainActivity.kt (v3.3 Double Exposure, Light Trails, Intervalometer & Gallery Fix)
+      - name: Write MainActivity.kt (v3.4 Mini Camera Raw Darkroom + Pro Camera Suite)
         run: |
           cat << 'EOF' > app/src/main/java/com/mahmoud/promanualcam/MainActivity.kt
           package com.mahmoud.promanualcam
@@ -179,7 +179,7 @@ jobs:
               private lateinit var focusLoupeView: FocusLoupeView
               private lateinit var countdownText: TextView
 
-              // Creative Mode Status Banner (Double Exposure / Light Trails / Intervalometer)
+              // Creative Mode Status Banner
               private lateinit var modeBanner: LinearLayout
               private lateinit var modeBannerText: TextView
               private lateinit var modeBlendBtn: TextView
@@ -197,6 +197,16 @@ jobs:
               private lateinit var galleryExifGrid: TextView
               private lateinit var galleryRgbHist: RgbHistogramView
               private lateinit var galleryInfoBtn: TextView
+
+              // Mini Camera Raw Darkroom Editor Modal Views
+              private lateinit var editorModal: FrameLayout
+              private lateinit var editorTopBar: LinearLayout
+              private lateinit var editorBottomDeck: LinearLayout
+              private lateinit var editorPreviewView: ImageView
+              private lateinit var editorHistView: RgbHistogramView
+              private lateinit var editorParamLabel: TextView
+              private lateinit var editorSeekBar: SeekBar
+              private val editorTabViews = HashMap<String, TextView>()
 
               // Top Bar Chips
               private lateinit var statusHudText: TextView
@@ -261,9 +271,7 @@ jobs:
               private var manualKelvin: Int = 5500
               private var zoomLevel: Float = 1.0f
 
-              // Pro Shooting Modes:
-              // 0 = SNGL (Single), 1 = DBL (Double Exposure), 2 = TRAIL (Light Trails Stack),
-              // 3 = AEB (3-Shot HDR), 4 = INTV (Intervalometer), 5 = BURST (5-Shot Burst)
+              // Pro Shooting Modes
               private var shootingMode = 0
               private val shootingModeOptions = listOf(
                   Pair("SNGL", "Single Shot (RAW + JPG)"),
@@ -274,14 +282,12 @@ jobs:
                   Pair("BURST", "High-Speed Burst (5 Frames)")
               )
 
-              // Double Exposure & Light Trails State
               private var doubleExpFirstBitmap: Bitmap? = null
-              private var doubleExpBlendMode = 0 // 0=SCREEN, 1=MULTIPLY, 2=AVERAGE
+              private var doubleExpBlendMode = 0
               private var lightTrailAccumBitmap: Bitmap? = null
               private var lightTrailActive = false
               private var lightTrailFrames = 0
 
-              // Intervalometer State
               private var intervalRunning = false
               private var intervalShotsTaken = 0
               private val intervalHandler = Handler(android.os.Looper.getMainLooper())
@@ -297,12 +303,12 @@ jobs:
 
               // Pro Toggles
               private var captureRaw = true
-              private var aspectMode = 0 // 0 = 4:3, 1 = 16:9, 2 = 1:1
+              private var aspectMode = 0
               private var torchEnabled = false
-              private var timerSeconds = 0 // 0, 3, 10
+              private var timerSeconds = 0
               private var peakingEnabled = false
               private var zebraEnabled = false
-              private var gridMode = 1 // 0=OFF, 1=3x3, 2=PHI, 3=ARCH, 4=DIAG, 5=SPIRAL
+              private var gridMode = 1
               private var activeTimer: CountDownTimer? = null
               private var isDraggingFocus = false
               private var smoothedTilt = 0f
@@ -323,6 +329,31 @@ jobs:
               private val galleryItems = ArrayList<CapturedPhotoItem>()
               private var galleryIndex = 0
               private var galleryInfoVisible = true
+
+              // Mini Camera Raw Darkroom State
+              private var editorSourceBitmap: Bitmap? = null
+              private var editorEditedBitmap: Bitmap? = null
+              private var editorActiveParam = "EXP"
+              private var editExposure = 0f      // -2.0 to +2.0
+              private var editContrast = 0f      // -50 to +50
+              private var editHighlights = 0f    // -100 to +100
+              private var editShadows = 0f       // -100 to +100
+              private var editTemp = 0f          // -50 to +50
+              private var editTint = 0f          // -50 to +50
+              private var editVibrance = 0f      // -50 to +50
+              private var editVignette = 0f      // 0 to +100
+              @Volatile private var editorRenderPending = false
+
+              private val editorParamsList = listOf(
+                  Pair("EXP", "EXPOSURE"),
+                  Pair("CONT", "CONTRAST"),
+                  Pair("HIGH", "HIGHLIGHTS"),
+                  Pair("SHAD", "SHADOWS"),
+                  Pair("TEMP", "TEMP"),
+                  Pair("TINT", "TINT"),
+                  Pair("VIB", "VIBRANCE"),
+                  Pair("VIGN", "VIGNETTE")
+              )
 
               private val gridOptions = listOf(
                   Pair("OFF", "None (Clean Viewfinder)"),
@@ -397,7 +428,7 @@ jobs:
                       }
                   })
 
-                  setContentView(buildProShotV33Interface())
+                  setContentView(buildProShotV34Interface())
                   applySafeSystemBarInsets()
                   hudOverlay.setGridMode(gridMode)
                   hudOverlay.setAspectMask(aspectMode)
@@ -424,25 +455,28 @@ jobs:
                       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
                       view.setPadding(20, bars.top + 14, 20, 14)
                       galleryTopBar.setPadding(20, bars.top + 14, 20, 14)
+                      editorTopBar.setPadding(20, bars.top + 14, 20, 14)
                       insets
                   }
                   ViewCompat.setOnApplyWindowInsetsListener(bottomDeck) { view, insets ->
                       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
                       view.setPadding(24, 16, 24, max(28, bars.bottom + 14))
                       galleryBottomBar.setPadding(24, 14, 24, max(28, bars.bottom + 14))
+                      editorBottomDeck.setPadding(24, 14, 24, max(28, bars.bottom + 14))
                       insets
                   }
               }
 
               override fun onBackPressed() {
-                  if (galleryModal.visibility == View.VISIBLE) {
-                      closeInAppGallery()
-                  } else {
-                      super.onBackPressed()
+                  when {
+                      editorModal.visibility == View.VISIBLE -> closeMiniCameraRawEditor()
+                      galleryModal.visibility == View.VISIBLE -> closeInAppGallery()
+                      else -> super.onBackPressed()
                   }
               }
 
               override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+                  if (editorModal.visibility == View.VISIBLE) return super.onKeyDown(keyCode, event)
                   if (galleryModal.visibility == View.VISIBLE) {
                       if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) { stepGallery(1); return true }
                       if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) { stepGallery(-1); return true }
@@ -487,6 +521,308 @@ jobs:
                   closeCamera()
                   stopBackgroundThread()
                   super.onPause()
+              }
+
+              // =====================================================================
+              // MINI CAMERA RAW DARKROOM ENGINE (EXPOSURE, HIGHLIGHTS, SHADOWS, WB)
+              // =====================================================================
+              private fun openMiniCameraRawEditor() {
+                  val item = galleryItems.getOrNull(galleryIndex) ?: return
+                  editExposure = 0f
+                  editContrast = 0f
+                  editHighlights = 0f
+                  editShadows = 0f
+                  editTemp = 0f
+                  editTint = 0f
+                  editVibrance = 0f
+                  editVignette = 0f
+
+                  backgroundHandler.post {
+                      val bmp = decodeSampledBitmapFromUri(item.uri, 1280) ?: return@post
+                      runOnUiThread {
+                          editorSourceBitmap?.recycle()
+                          editorSourceBitmap = bmp
+                          editorModal.visibility = View.VISIBLE
+                          editorModal.bringToFront()
+                          selectEditorParam("EXP")
+                          scheduleEditorRender()
+                      }
+                  }
+              }
+
+              private fun closeMiniCameraRawEditor() {
+                  editorModal.visibility = View.GONE
+                  editorPreviewView.setImageBitmap(null)
+                  editorEditedBitmap?.recycle()
+                  editorEditedBitmap = null
+                  editorSourceBitmap?.recycle()
+                  editorSourceBitmap = null
+              }
+
+              private fun selectEditorParam(param: String) {
+                  editorActiveParam = param
+                  editorTabViews.forEach { (key, view) ->
+                      view.setTextColor(if (key == param) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
+                  }
+                  when (param) {
+                      "EXP" -> {
+                          editorSeekBar.max = 400
+                          editorSeekBar.progress = ((editExposure + 2.0f) * 100f).toInt().coerceIn(0, 400)
+                          editorParamLabel.text = String.format(Locale.US, "EXPOSURE: %+.2f EV", editExposure)
+                      }
+                      "CONT" -> {
+                          editorSeekBar.max = 100
+                          editorSeekBar.progress = (editContrast + 50f).toInt().coerceIn(0, 100)
+                          editorParamLabel.text = String.format(Locale.US, "CONTRAST: %+.0f", editContrast)
+                      }
+                      "HIGH" -> {
+                          editorSeekBar.max = 200
+                          editorSeekBar.progress = (editHighlights + 100f).toInt().coerceIn(0, 200)
+                          editorParamLabel.text = String.format(Locale.US, "HIGHLIGHTS: %+.0f", editHighlights)
+                      }
+                      "SHAD" -> {
+                          editorSeekBar.max = 200
+                          editorSeekBar.progress = (editShadows + 100f).toInt().coerceIn(0, 200)
+                          editorParamLabel.text = String.format(Locale.US, "SHADOWS: %+.0f", editShadows)
+                      }
+                      "TEMP" -> {
+                          editorSeekBar.max = 100
+                          editorSeekBar.progress = (editTemp + 50f).toInt().coerceIn(0, 100)
+                          editorParamLabel.text = String.format(Locale.US, "TEMP: %+.0f", editTemp)
+                      }
+                      "TINT" -> {
+                          editorSeekBar.max = 100
+                          editorSeekBar.progress = (editTint + 50f).toInt().coerceIn(0, 100)
+                          editorParamLabel.text = String.format(Locale.US, "TINT: %+.0f", editTint)
+                      }
+                      "VIB" -> {
+                          editorSeekBar.max = 100
+                          editorSeekBar.progress = (editVibrance + 50f).toInt().coerceIn(0, 100)
+                          editorParamLabel.text = String.format(Locale.US, "VIBRANCE: %+.0f", editVibrance)
+                      }
+                      "VIGN" -> {
+                          editorSeekBar.max = 100
+                          editorSeekBar.progress = editVignette.toInt().coerceIn(0, 100)
+                          editorParamLabel.text = String.format(Locale.US, "VIGNETTE: %.0f", editVignette)
+                      }
+                  }
+              }
+
+              private fun onEditorSliderChanged(progress: Int) {
+                  when (editorActiveParam) {
+                      "EXP" -> {
+                          editExposure = (progress / 100f) - 2.0f
+                          editorParamLabel.text = String.format(Locale.US, "EXPOSURE: %+.2f EV", editExposure)
+                      }
+                      "CONT" -> {
+                          editContrast = progress - 50f
+                          editorParamLabel.text = String.format(Locale.US, "CONTRAST: %+.0f", editContrast)
+                      }
+                      "HIGH" -> {
+                          editHighlights = progress - 100f
+                          editorParamLabel.text = String.format(Locale.US, "HIGHLIGHTS: %+.0f", editHighlights)
+                      }
+                      "SHAD" -> {
+                          editShadows = progress - 100f
+                          editorParamLabel.text = String.format(Locale.US, "SHADOWS: %+.0f", editShadows)
+                      }
+                      "TEMP" -> {
+                          editTemp = progress - 50f
+                          editorParamLabel.text = String.format(Locale.US, "TEMP: %+.0f", editTemp)
+                      }
+                      "TINT" -> {
+                          editTint = progress - 50f
+                          editorParamLabel.text = String.format(Locale.US, "TINT: %+.0f", editTint)
+                      }
+                      "VIB" -> {
+                          editVibrance = progress - 50f
+                          editorParamLabel.text = String.format(Locale.US, "VIBRANCE: %+.0f", editVibrance)
+                      }
+                      "VIGN" -> {
+                          editVignette = progress.toFloat()
+                          editorParamLabel.text = String.format(Locale.US, "VIGNETTE: %.0f", editVignette)
+                      }
+                  }
+                  scheduleEditorRender()
+              }
+
+              private fun scheduleEditorRender() {
+                  if (editorRenderPending) return
+                  editorRenderPending = true
+                  backgroundHandler.post {
+                      editorRenderPending = false
+                      val src = editorSourceBitmap ?: return@post
+                      val graded = applyCameraRawGrade(src)
+                      val hist = computeBitmapHistogram(graded)
+                      runOnUiThread {
+                          if (editorModal.visibility != View.VISIBLE) {
+                              graded.recycle()
+                              return@runOnUiThread
+                          }
+                          editorEditedBitmap?.recycle()
+                          editorEditedBitmap = graded
+                          editorPreviewView.setImageBitmap(graded)
+                          editorHistView.updateRgb(hist[0], hist[1], hist[2])
+                      }
+                  }
+              }
+
+              private fun applyCameraRawGrade(src: Bitmap): Bitmap {
+                  val w = src.width
+                  val h = src.height
+                  val pixels = IntArray(w * h)
+                  src.getPixels(pixels, 0, w, 0, 0, w, h)
+
+                  val expMult = 2.0f.pow(editExposure)
+                  val contrastFactor = ((100f + editContrast) / 100f).pow(1.4f)
+                  val highAmt = editHighlights / 100f
+                  val shadAmt = editShadows / 100f
+                  val tempShift = (editTemp / 50f) * 0.16f
+                  val tintShift = (editTint / 50f) * 0.14f
+                  val vibAmt = (editVibrance / 50f) * 0.55f
+                  val vigAmt = (editVignette / 100f) * 0.72f
+
+                  // Precompute 256-entry tonal LUT for Exposure + Highlights + Shadows + Contrast
+                  val toneLut = FloatArray(256)
+                  for (i in 0..255) {
+                      var v = (i / 255f) * expMult
+                      v = v.coerceIn(0f, 1.4f)
+
+                      // Shadow lift / crush (smoothly targets lower luminance)
+                      val shadWeight = (1f - v.coerceIn(0f, 1f)).pow(2.2f)
+                      v += shadAmt * 0.35f * shadWeight
+
+                      // Highlight recovery / boost (smoothly targets upper luminance)
+                      val highWeight = v.coerceIn(0f, 1f).pow(2.2f)
+                      v += highAmt * 0.35f * highWeight
+
+                      v = v.coerceIn(0f, 1f)
+                      // Contrast around mid-gray 0.5
+                      v = ((v - 0.5f) * contrastFactor + 0.5f).coerceIn(0f, 1f)
+                      toneLut[i] = v
+                  }
+
+                  val cx = w * 0.5f
+                  val cy = h * 0.5f
+                  val maxDistSq = cx * cx + cy * cy
+
+                  for (y in 0 until h) {
+                      val dy = y - cy
+                      val dySq = dy * dy
+                      val rowOffset = y * w
+                      for (x in 0 until w) {
+                          val idx = rowOffset + x
+                          val px = pixels[idx]
+
+                          val rIn = (px shr 16) and 0xFF
+                          val gIn = (px shr 8) and 0xFF
+                          val bIn = px and 0xFF
+
+                          val lumIn = ((rIn * 77 + gIn * 150 + bIn * 29) shr 8).coerceIn(0, 255)
+                          val baseLum = lumIn / 255f
+                          val targetLum = toneLut[lumIn]
+                          val lumScale = if (baseLum > 0.004f) (targetLum / baseLum) else 1f
+
+                          var r = (rIn / 255f) * lumScale
+                          var g = (gIn / 255f) * lumScale
+                          var b = (bIn / 255f) * lumScale
+
+                          // White balance Temp & Tint
+                          r += tempShift + tintShift * 0.5f
+                          g -= tintShift * 0.7f
+                          b -= tempShift - tintShift * 0.5f
+
+                          // Smart Vibrance (boosts less-saturated pixels more strongly)
+                          if (abs(vibAmt) > 0.005f) {
+                              val maxC = max(r, max(g, b))
+                              val minC = min(r, min(g, b))
+                              val sat = maxC - minC
+                              val l = (r + g + b) / 3f
+                              val boost = 1f + vibAmt * (1f - sat.coerceIn(0f, 1f))
+                              r = l + (r - l) * boost
+                              g = l + (g - l) * boost
+                              b = l + (b - l) * boost
+                          }
+
+                          // Darkroom Vignette
+                          if (vigAmt > 0.005f) {
+                              val dx = x - cx
+                              val normDist = (dx * dx + dySq) / maxDistSq
+                              val vigFactor = (1f - vigAmt * normDist * normDist).coerceIn(0.15f, 1f)
+                              r *= vigFactor
+                              g *= vigFactor
+                              b *= vigFactor
+                          }
+
+                          val rOut = (r * 255f).toInt().coerceIn(0, 255)
+                          val gOut = (g * 255f).toInt().coerceIn(0, 255)
+                          val bOut = (b * 255f).toInt().coerceIn(0, 255)
+                          pixels[idx] = (0xFF shl 24) or (rOut shl 16) or (gOut shl 8) or bOut
+                      }
+                  }
+
+                  return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+              }
+
+              private fun saveEditedCopyToGallery() {
+                  val item = galleryItems.getOrNull(galleryIndex) ?: return
+                  Toast.makeText(this, "Exporting high-res Camera Raw edit...", Toast.LENGTH_SHORT).show()
+                  backgroundHandler.post {
+                      val fullSrc = decodeSampledBitmapFromUri(item.uri, 2560) ?: return@post
+                      val fullGraded = applyCameraRawGrade(fullSrc)
+                      fullSrc.recycle()
+
+                      val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                      val outName = "EDIT_${ts}.jpg"
+                      val values = ContentValues().apply {
+                          put(MediaStore.Images.Media.DISPLAY_NAME, outName)
+                          put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                          put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/ProManualCam")
+                      }
+                      contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { uri ->
+                          contentResolver.openOutputStream(uri)?.use { out ->
+                              fullGraded.compress(Bitmap.CompressFormat.JPEG, 97, out)
+                          }
+                      }
+                      fullGraded.recycle()
+
+                      val updatedList = queryCapturedPhotos()
+                      runOnUiThread {
+                          Toast.makeText(this, "Saved $outName to DCIM/ProManualCam", Toast.LENGTH_SHORT).show()
+                          closeMiniCameraRawEditor()
+                          if (updatedList.isNotEmpty()) {
+                              galleryItems.clear()
+                              galleryItems.addAll(updatedList)
+                              galleryIndex = 0
+                              renderGalleryItem(0)
+                          }
+                      }
+                  }
+              }
+
+              private fun computeBitmapHistogram(bmp: Bitmap): Array<FloatArray> {
+                  val rBins = IntArray(64)
+                  val gBins = IntArray(64)
+                  val bBins = IntArray(64)
+                  var maxBin = 1
+                  val stepX = max(1, bmp.width / 160)
+                  val stepY = max(1, bmp.height / 160)
+                  for (y in 0 until bmp.height step stepY) {
+                      for (x in 0 until bmp.width step stepX) {
+                          val px = bmp.getPixel(x, y)
+                          val rb = ((px shr 16) and 0xFF) shr 2
+                          val gb = ((px shr 8) and 0xFF) shr 2
+                          val bb = (px and 0xFF) shr 2
+                          rBins[rb]++; if (rBins[rb] > maxBin) maxBin = rBins[rb]
+                          gBins[gb]++; if (gBins[gb] > maxBin) maxBin = gBins[gb]
+                          bBins[bb]++; if (bBins[bb] > maxBin) maxBin = bBins[bb]
+                      }
+                  }
+                  return arrayOf(
+                      FloatArray(64) { rBins[it].toFloat() / maxBin },
+                      FloatArray(64) { gBins[it].toFloat() / maxBin },
+                      FloatArray(64) { bBins[it].toFloat() / maxBin }
+                  )
               }
 
               // =====================================================================
@@ -569,7 +905,7 @@ jobs:
 
               private fun updateCreativeModeBanner() {
                   when (shootingMode) {
-                      1 -> { // DOUBLE EXPOSURE
+                      1 -> {
                           modeBanner.visibility = View.VISIBLE
                           modeBlendBtn.visibility = View.VISIBLE
                           modeBlendBtn.text = when (doubleExpBlendMode) {
@@ -585,7 +921,7 @@ jobs:
                               modeCancelBtn.visibility = View.VISIBLE
                           }
                       }
-                      2 -> { // LIGHT TRAILS / LIVE COMPOSITE
+                      2 -> {
                           modeBanner.visibility = View.VISIBLE
                           modeBlendBtn.visibility = View.GONE
                           if (!lightTrailActive) {
@@ -596,7 +932,7 @@ jobs:
                               modeCancelBtn.visibility = View.VISIBLE
                           }
                       }
-                      4 -> { // INTERVALOMETER
+                      4 -> {
                           modeBanner.visibility = View.VISIBLE
                           modeBlendBtn.visibility = View.GONE
                           if (!intervalRunning) {
@@ -653,7 +989,7 @@ jobs:
               }
 
               // =====================================================================
-              // IN-APP PROSHOT GALLERY, EXIF INSPECTOR & HISTOGRAM
+              // IN-APP PROSHOT GALLERY & EXIF INSPECTOR
               // =====================================================================
               private fun queryCapturedPhotos(): List<CapturedPhotoItem> {
                   val allFiles = ArrayList<Triple<Uri, String, Long>>()
@@ -863,30 +1199,14 @@ jobs:
                   val headline = "$shutterStr   ·   $isoStr   ·   $fStr   ·   $focalStr"
                   val details = "Resolution: $mp   |   JPEG: $mb\nWhite Balance: $wbStr   |   Captured: $dateStr"
 
-                  val rBins = IntArray(64)
-                  val gBins = IntArray(64)
-                  val bBins = IntArray(64)
-                  var maxBin = 1
                   val sampleBmp = decodeSampledBitmapFromUri(item.uri, 240)
-                  if (sampleBmp != null) {
-                      val pixels = IntArray(sampleBmp.width * sampleBmp.height)
-                      sampleBmp.getPixels(pixels, 0, sampleBmp.width, 0, 0, sampleBmp.width, sampleBmp.height)
-                      for (px in pixels) {
-                          val rb = ((px shr 16) and 0xFF) shr 2
-                          val gb = ((px shr 8) and 0xFF) shr 2
-                          val bb = (px and 0xFF) shr 2
-                          rBins[rb]++; if (rBins[rb] > maxBin) maxBin = rBins[rb]
-                          gBins[gb]++; if (gBins[gb] > maxBin) maxBin = gBins[gb]
-                          bBins[bb]++; if (bBins[bb] > maxBin) maxBin = bBins[bb]
-                      }
+                  val histData = if (sampleBmp != null) {
+                      val h = computeBitmapHistogram(sampleBmp)
                       sampleBmp.recycle()
+                      h
+                  } else {
+                      arrayOf(FloatArray(64), FloatArray(64), FloatArray(64))
                   }
-
-                  val histData = arrayOf(
-                      FloatArray(64) { rBins[it].toFloat() / maxBin },
-                      FloatArray(64) { gBins[it].toFloat() / maxBin },
-                      FloatArray(64) { bBins[it].toFloat() / maxBin }
-                  )
                   return Triple(headline, details, histData)
               }
 
@@ -948,7 +1268,7 @@ jobs:
               }
 
               private fun startBackgroundThread() {
-                  backgroundThread = HandlerThread("ProCamV33Bg").also { it.start() }
+                  backgroundThread = HandlerThread("ProCamV34Bg").also { it.start() }
                   backgroundHandler = Handler(backgroundThread.looper)
               }
 
@@ -1292,7 +1612,6 @@ jobs:
               private fun triggerShutter() {
                   shutterInner.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
 
-                  // Mode 2: Light Trails Start / Stop
                   if (shootingMode == 2) {
                       if (!lightTrailActive) {
                           lightTrailAccumBitmap?.recycle()
@@ -1317,7 +1636,6 @@ jobs:
                       return
                   }
 
-                  // Mode 4: Intervalometer Start / Stop
                   if (shootingMode == 4) {
                       if (!intervalRunning) {
                           intervalShotsTaken = 0
@@ -1591,9 +1909,9 @@ jobs:
               }
 
               // =====================================================================
-              // PROSHOT V3.3 UI + DOUBLE EXPOSURE GHOST + GALLERY TOUCH SHIELD
+              // PROSHOT V3.4 UI + GALLERY + MINI CAMERA RAW DARKROOM MODAL
               // =====================================================================
-              private fun buildProShotV33Interface(): View {
+              private fun buildProShotV34Interface(): View {
                   val outerFrame = FrameLayout(this).apply {
                       setBackgroundColor(Color.parseColor("#0B0A09"))
                   }
@@ -1735,7 +2053,6 @@ jobs:
                       }
                   }
 
-                  // Creative Mode Status Banner (Double Exposure / Light Trails / Intervalometer)
                   modeBanner = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
@@ -1995,7 +2312,7 @@ jobs:
                   outerFrame.addView(cameraRoot)
 
                   // =================================================================
-                  // FULL-SCREEN IN-APP GALLERY (WITH TOUCH SHIELD TO FIX CLICK-THROUGH)
+                  // FULL-SCREEN IN-APP GALLERY + EDIT LAUNCHER
                   // =================================================================
                   galleryModal = FrameLayout(this).apply {
                       visibility = View.GONE
@@ -2012,7 +2329,7 @@ jobs:
                   val galleryLayout = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       isClickable = true
-                      layoutParams = FrameLayout.LayoutParams(
+                      layoutParams = LinearLayout.LayoutParams(
                           FrameLayout.LayoutParams.MATCH_PARENT,
                           FrameLayout.LayoutParams.MATCH_PARENT
                       )
@@ -2141,6 +2458,7 @@ jobs:
                       setBackgroundColor(Color.parseColor("#121110"))
                   }
 
+                  val editPhotoBtn = makeChip("EDIT", true) { openMiniCameraRawEditor() }
                   galleryInfoBtn = makeChip("INFO", true) {
                       galleryInfoVisible = !galleryInfoVisible
                       galleryInfoDrawer.visibility = if (galleryInfoVisible) View.VISIBLE else View.GONE
@@ -2151,16 +2469,158 @@ jobs:
                       setTextColor(Color.parseColor("#EB5757"))
                   }
 
-                  listOf(galleryInfoBtn, shareBtn, deleteBtn).forEachIndexed { idx, btn ->
+                  listOf(editPhotoBtn, galleryInfoBtn, shareBtn, deleteBtn).forEachIndexed { idx, btn ->
                       btn.gravity = Gravity.CENTER
                       galleryBottomBar.addView(btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                          if (idx > 0) leftMargin = 14
+                          if (idx > 0) leftMargin = 10
                       })
                   }
 
                   galleryLayout.addView(galleryBottomBar)
                   galleryModal.addView(galleryLayout)
                   outerFrame.addView(galleryModal)
+
+                  // =================================================================
+                  // MINI CAMERA RAW DARKROOM EDITOR MODAL
+                  // =================================================================
+                  editorModal = FrameLayout(this).apply {
+                      visibility = View.GONE
+                      isClickable = true
+                      isFocusable = true
+                      elevation = 36f
+                      setBackgroundColor(Color.parseColor("#0A0908"))
+                      layoutParams = FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.MATCH_PARENT
+                      )
+                  }
+
+                  val editorLayout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      isClickable = true
+                      layoutParams = FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.MATCH_PARENT
+                      )
+                  }
+
+                  editorTopBar = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      isClickable = true
+                      setBackgroundColor(Color.parseColor("#121110"))
+                  }
+
+                  val cancelEditBtn = makeChip("CANCEL", false) { closeMiniCameraRawEditor() }
+
+                  val holdOrigBtn = makeChip("ORIG", false) {}.apply {
+                      setOnTouchListener { v, ev ->
+                          when (ev.action) {
+                              MotionEvent.ACTION_DOWN -> {
+                                  editorPreviewView.setImageBitmap(editorSourceBitmap)
+                                  styleChip(v as TextView, true)
+                              }
+                              MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                  editorPreviewView.setImageBitmap(editorEditedBitmap ?: editorSourceBitmap)
+                                  styleChip(v as TextView, false)
+                              }
+                          }
+                          true
+                      }
+                  }
+
+                  val resetEditBtn = makeChip("RESET", false) {
+                      editExposure = 0f; editContrast = 0f; editHighlights = 0f; editShadows = 0f
+                      editTemp = 0f; editTint = 0f; editVibrance = 0f; editVignette = 0f
+                      selectEditorParam(editorActiveParam)
+                      scheduleEditorRender()
+                  }
+
+                  val saveEditBtn = makeChip("SAVE COPY", true) { saveEditedCopyToGallery() }
+
+                  listOf(cancelEditBtn, holdOrigBtn, resetEditBtn, saveEditBtn).forEachIndexed { i, b ->
+                      b.gravity = Gravity.CENTER
+                      editorTopBar.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                          if (i > 0) leftMargin = 8
+                      })
+                  }
+                  editorLayout.addView(editorTopBar)
+
+                  val editorCenter = FrameLayout(this).apply {
+                      isClickable = true
+                      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+                  }
+
+                  editorPreviewView = ImageView(this).apply {
+                      scaleType = ImageView.ScaleType.FIT_CENTER
+                      layoutParams = FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.MATCH_PARENT
+                      )
+                  }
+
+                  editorHistView = RgbHistogramView(this).apply {
+                      layoutParams = FrameLayout.LayoutParams(220, 96, Gravity.TOP or Gravity.END).apply {
+                          setMargins(0, 16, 16, 0)
+                      }
+                  }
+
+                  editorCenter.addView(editorPreviewView)
+                  editorCenter.addView(editorHistView)
+                  editorLayout.addView(editorCenter)
+
+                  editorBottomDeck = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      isClickable = true
+                      setBackgroundColor(Color.parseColor("#121110"))
+                  }
+
+                  editorParamLabel = TextView(this).apply {
+                      text = "EXPOSURE: +0.00 EV"
+                      setTextColor(Color.parseColor("#F5F3EF"))
+                      textSize = 12f
+                      typeface = Typeface.MONOSPACE
+                      gravity = Gravity.CENTER
+                      setPadding(0, 4, 0, 8)
+                  }
+                  editorBottomDeck.addView(editorParamLabel)
+
+                  editorSeekBar = SeekBar(this).apply {
+                      setPadding(8, 12, 8, 18)
+                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                              if (fromUser) onEditorSliderChanged(p)
+                          }
+                          override fun onStartTrackingTouch(sb: SeekBar?) {}
+                          override fun onStopTrackingTouch(sb: SeekBar?) {}
+                      })
+                  }
+                  editorBottomDeck.addView(editorSeekBar)
+
+                  val tabScroll = HorizontalScrollView(this).apply {
+                      isHorizontalScrollBarEnabled = false
+                  }
+                  val tabStrip = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                  }
+                  editorParamsList.forEach { (key, _) ->
+                      val t = TextView(this).apply {
+                          text = key
+                          textSize = 12f
+                          typeface = Typeface.MONOSPACE
+                          gravity = Gravity.CENTER
+                          setPadding(24, 14, 24, 14)
+                          setOnClickListener { selectEditorParam(key) }
+                      }
+                      editorTabViews[key] = t
+                      tabStrip.addView(t)
+                  }
+                  tabScroll.addView(tabStrip)
+                  editorBottomDeck.addView(tabScroll)
+
+                  editorLayout.addView(editorBottomDeck)
+                  editorModal.addView(editorLayout)
+                  outerFrame.addView(editorModal)
 
                   return outerFrame
               }
