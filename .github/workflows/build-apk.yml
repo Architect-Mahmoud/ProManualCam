@@ -60,8 +60,8 @@ jobs:
                   applicationId = "com.mahmoud.promanualcam"
                   minSdk = 29
                   targetSdk = 35
-                  versionCode = 7
-                  versionName = "3.4"
+                  versionCode = 8
+                  versionName = "3.5"
               }
               buildTypes {
                   release {
@@ -109,7 +109,7 @@ jobs:
           </manifest>
           EOF
 
-      - name: Write MainActivity.kt (v3.4 Mini Camera Raw Darkroom + Pro Camera Suite)
+      - name: Write MainActivity.kt (v3.5 Snapseed-Style Gesture Darkroom + EXIF Copy)
         run: |
           cat << 'EOF' > app/src/main/java/com/mahmoud/promanualcam/MainActivity.kt
           package com.mahmoud.promanualcam
@@ -149,6 +149,8 @@ jobs:
           import androidx.core.view.ViewCompat
           import androidx.core.view.WindowInsetsCompat
           import androidx.exifinterface.media.ExifInterface
+          import java.io.File
+          import java.io.FileOutputStream
           import java.text.SimpleDateFormat
           import java.util.*
           import java.util.concurrent.ConcurrentLinkedQueue
@@ -198,15 +200,22 @@ jobs:
               private lateinit var galleryRgbHist: RgbHistogramView
               private lateinit var galleryInfoBtn: TextView
 
-              // Mini Camera Raw Darkroom Editor Modal Views
+              // Snapseed-Style Darkroom Editor Modal Views
               private lateinit var editorModal: FrameLayout
               private lateinit var editorTopBar: LinearLayout
               private lateinit var editorBottomDeck: LinearLayout
               private lateinit var editorPreviewView: ImageView
               private lateinit var editorHistView: RgbHistogramView
+              private lateinit var snapseedToolPill: TextView
+              private lateinit var snapseedGestureHint: TextView
               private lateinit var editorParamLabel: TextView
               private lateinit var editorSeekBar: SeekBar
+              private lateinit var tuneDeckContainer: LinearLayout
+              private lateinit var looksStripScroll: HorizontalScrollView
+              private lateinit var modeTuneTab: TextView
+              private lateinit var modeLooksTab: TextView
               private val editorTabViews = HashMap<String, TextView>()
+              private val lookChipViews = HashMap<String, TextView>()
 
               // Top Bar Chips
               private lateinit var statusHudText: TextView
@@ -330,29 +339,41 @@ jobs:
               private var galleryIndex = 0
               private var galleryInfoVisible = true
 
-              // Mini Camera Raw Darkroom State
+              // Snapseed-Style Tune Image & Looks State (-100 to +100)
               private var editorSourceBitmap: Bitmap? = null
               private var editorEditedBitmap: Bitmap? = null
-              private var editorActiveParam = "EXP"
-              private var editExposure = 0f      // -2.0 to +2.0
-              private var editContrast = 0f      // -50 to +50
-              private var editHighlights = 0f    // -100 to +100
-              private var editShadows = 0f       // -100 to +100
-              private var editTemp = 0f          // -50 to +50
-              private var editTint = 0f          // -50 to +50
-              private var editVibrance = 0f      // -50 to +50
-              private var editVignette = 0f      // 0 to +100
+              private var editorActiveIdx = 0
+              private var activeLookName = "CURRENT"
+              private val tuneValues = FloatArray(8) // Brightness, Contrast, Saturation, Ambiance, Highlights, Shadows, Warmth, Vignette
               @Volatile private var editorRenderPending = false
 
-              private val editorParamsList = listOf(
-                  Pair("EXP", "EXPOSURE"),
-                  Pair("CONT", "CONTRAST"),
-                  Pair("HIGH", "HIGHLIGHTS"),
-                  Pair("SHAD", "SHADOWS"),
-                  Pair("TEMP", "TEMP"),
-                  Pair("TINT", "TINT"),
-                  Pair("VIB", "VIBRANCE"),
-                  Pair("VIGN", "VIGNETTE")
+              private var gestureStartX = 0f
+              private var gestureStartY = 0f
+              private var gestureStartVal = 0f
+              private var gestureAxisLocked = 0 // 0=none, 1=horizontal(value), 2=vertical(tool)
+              private var gestureLastStepY = 0f
+
+              private val snapseedTools = listOf(
+                  Pair("BRI", "Brightness"),
+                  Pair("CON", "Contrast"),
+                  Pair("SAT", "Saturation"),
+                  Pair("AMB", "Ambiance"),
+                  Pair("HIG", "Highlights"),
+                  Pair("SHA", "Shadows"),
+                  Pair("WRM", "Warmth"),
+                  Pair("VIG", "Vignette")
+              )
+
+              // Snapseed Looks Presets: [BRI, CON, SAT, AMB, HIG, SHA, WRM, VIG]
+              private val snapseedLooks = listOf(
+                  Pair("CURRENT", floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
+                  Pair("SMOOTH", floatArrayOf(8f, -12f, -8f, 18f, -20f, 22f, 6f, 10f)),
+                  Pair("POP", floatArrayOf(4f, 24f, 22f, 32f, -15f, 14f, 4f, 15f)),
+                  Pair("ACCENTUATE", floatArrayOf(0f, 16f, 14f, 40f, -25f, 20f, 8f, 18f)),
+                  Pair("FADED GLOW", floatArrayOf(12f, -22f, -18f, 15f, -30f, 35f, 16f, 25f)),
+                  Pair("MORNING", floatArrayOf(10f, 8f, 10f, 20f, -18f, 18f, -18f, 8f)),
+                  Pair("FINE ART", floatArrayOf(-4f, 30f, -100f, 28f, -25f, 15f, 0f, 30f)),
+                  Pair("SILHOUETTE", floatArrayOf(-24f, 42f, 12f, 22f, -10f, -55f, 14f, 35f))
               )
 
               private val gridOptions = listOf(
@@ -428,7 +449,7 @@ jobs:
                       }
                   })
 
-                  setContentView(buildProShotV34Interface())
+                  setContentView(buildProShotV35Interface())
                   applySafeSystemBarInsets()
                   hudOverlay.setGridMode(gridMode)
                   hudOverlay.setAspectMask(aspectMode)
@@ -469,7 +490,7 @@ jobs:
 
               override fun onBackPressed() {
                   when {
-                      editorModal.visibility == View.VISIBLE -> closeMiniCameraRawEditor()
+                      editorModal.visibility == View.VISIBLE -> closeSnapseedEditor()
                       galleryModal.visibility == View.VISIBLE -> closeInAppGallery()
                       else -> super.onBackPressed()
                   }
@@ -524,18 +545,12 @@ jobs:
               }
 
               // =====================================================================
-              // MINI CAMERA RAW DARKROOM ENGINE (EXPOSURE, HIGHLIGHTS, SHADOWS, WB)
+              // SNAPSEED-STYLE "TUNE IMAGE" & "LOOKS" ENGINE + FULL EXIF PRESERVATION
               // =====================================================================
-              private fun openMiniCameraRawEditor() {
+              private fun openSnapseedEditor() {
                   val item = galleryItems.getOrNull(galleryIndex) ?: return
-                  editExposure = 0f
-                  editContrast = 0f
-                  editHighlights = 0f
-                  editShadows = 0f
-                  editTemp = 0f
-                  editTint = 0f
-                  editVibrance = 0f
-                  editVignette = 0f
+                  for (i in tuneValues.indices) tuneValues[i] = 0f
+                  activeLookName = "CURRENT"
 
                   backgroundHandler.post {
                       val bmp = decodeSampledBitmapFromUri(item.uri, 1280) ?: return@post
@@ -544,13 +559,15 @@ jobs:
                           editorSourceBitmap = bmp
                           editorModal.visibility = View.VISIBLE
                           editorModal.bringToFront()
-                          selectEditorParam("EXP")
+                          switchEditorSubMode(isLooks = false)
+                          selectSnapseedTool(0)
+                          updateLookChipsHighlight()
                           scheduleEditorRender()
                       }
                   }
               }
 
-              private fun closeMiniCameraRawEditor() {
+              private fun closeSnapseedEditor() {
                   editorModal.visibility = View.GONE
                   editorPreviewView.setImageBitmap(null)
                   editorEditedBitmap?.recycle()
@@ -559,91 +576,78 @@ jobs:
                   editorSourceBitmap = null
               }
 
-              private fun selectEditorParam(param: String) {
-                  editorActiveParam = param
-                  editorTabViews.forEach { (key, view) ->
-                      view.setTextColor(if (key == param) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
+              private fun switchEditorSubMode(isLooks: Boolean) {
+                  tuneDeckContainer.visibility = if (isLooks) View.GONE else View.VISIBLE
+                  looksStripScroll.visibility = if (isLooks) View.VISIBLE else View.GONE
+                  modeTuneTab.setTextColor(if (!isLooks) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
+                  modeLooksTab.setTextColor(if (isLooks) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
+              }
+
+              private fun applySnapseedLook(name: String, values: FloatArray) {
+                  activeLookName = name
+                  for (i in 0 until min(tuneValues.size, values.size)) {
+                      tuneValues[i] = values[i]
                   }
-                  when (param) {
-                      "EXP" -> {
-                          editorSeekBar.max = 400
-                          editorSeekBar.progress = ((editExposure + 2.0f) * 100f).toInt().coerceIn(0, 400)
-                          editorParamLabel.text = String.format(Locale.US, "EXPOSURE: %+.2f EV", editExposure)
-                      }
-                      "CONT" -> {
-                          editorSeekBar.max = 100
-                          editorSeekBar.progress = (editContrast + 50f).toInt().coerceIn(0, 100)
-                          editorParamLabel.text = String.format(Locale.US, "CONTRAST: %+.0f", editContrast)
-                      }
-                      "HIGH" -> {
-                          editorSeekBar.max = 200
-                          editorSeekBar.progress = (editHighlights + 100f).toInt().coerceIn(0, 200)
-                          editorParamLabel.text = String.format(Locale.US, "HIGHLIGHTS: %+.0f", editHighlights)
-                      }
-                      "SHAD" -> {
-                          editorSeekBar.max = 200
-                          editorSeekBar.progress = (editShadows + 100f).toInt().coerceIn(0, 200)
-                          editorParamLabel.text = String.format(Locale.US, "SHADOWS: %+.0f", editShadows)
-                      }
-                      "TEMP" -> {
-                          editorSeekBar.max = 100
-                          editorSeekBar.progress = (editTemp + 50f).toInt().coerceIn(0, 100)
-                          editorParamLabel.text = String.format(Locale.US, "TEMP: %+.0f", editTemp)
-                      }
-                      "TINT" -> {
-                          editorSeekBar.max = 100
-                          editorSeekBar.progress = (editTint + 50f).toInt().coerceIn(0, 100)
-                          editorParamLabel.text = String.format(Locale.US, "TINT: %+.0f", editTint)
-                      }
-                      "VIB" -> {
-                          editorSeekBar.max = 100
-                          editorSeekBar.progress = (editVibrance + 50f).toInt().coerceIn(0, 100)
-                          editorParamLabel.text = String.format(Locale.US, "VIBRANCE: %+.0f", editVibrance)
-                      }
-                      "VIGN" -> {
-                          editorSeekBar.max = 100
-                          editorSeekBar.progress = editVignette.toInt().coerceIn(0, 100)
-                          editorParamLabel.text = String.format(Locale.US, "VIGNETTE: %.0f", editVignette)
-                      }
+                  updateLookChipsHighlight()
+                  selectSnapseedTool(editorActiveIdx)
+                  scheduleEditorRender()
+              }
+
+              private fun updateLookChipsHighlight() {
+                  lookChipViews.forEach { (k, v) ->
+                      styleChip(v, k == activeLookName)
                   }
               }
 
-              private fun onEditorSliderChanged(progress: Int) {
-                  when (editorActiveParam) {
-                      "EXP" -> {
-                          editExposure = (progress / 100f) - 2.0f
-                          editorParamLabel.text = String.format(Locale.US, "EXPOSURE: %+.2f EV", editExposure)
-                      }
-                      "CONT" -> {
-                          editContrast = progress - 50f
-                          editorParamLabel.text = String.format(Locale.US, "CONTRAST: %+.0f", editContrast)
-                      }
-                      "HIGH" -> {
-                          editHighlights = progress - 100f
-                          editorParamLabel.text = String.format(Locale.US, "HIGHLIGHTS: %+.0f", editHighlights)
-                      }
-                      "SHAD" -> {
-                          editShadows = progress - 100f
-                          editorParamLabel.text = String.format(Locale.US, "SHADOWS: %+.0f", editShadows)
-                      }
-                      "TEMP" -> {
-                          editTemp = progress - 50f
-                          editorParamLabel.text = String.format(Locale.US, "TEMP: %+.0f", editTemp)
-                      }
-                      "TINT" -> {
-                          editTint = progress - 50f
-                          editorParamLabel.text = String.format(Locale.US, "TINT: %+.0f", editTint)
-                      }
-                      "VIB" -> {
-                          editVibrance = progress - 50f
-                          editorParamLabel.text = String.format(Locale.US, "VIBRANCE: %+.0f", editVibrance)
-                      }
-                      "VIGN" -> {
-                          editVignette = progress.toFloat()
-                          editorParamLabel.text = String.format(Locale.US, "VIGNETTE: %.0f", editVignette)
-                      }
+              private fun selectSnapseedTool(idx: Int) {
+                  editorActiveIdx = idx.coerceIn(0, snapseedTools.size - 1)
+                  val (shortKey, fullName) = snapseedTools[editorActiveIdx]
+                  editorTabViews.forEach { (key, view) ->
+                      view.setTextColor(if (key == shortKey) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
                   }
+                  val currentVal = tuneValues[editorActiveIdx]
+                  if (editorActiveIdx == 7) {
+                      editorSeekBar.max = 100
+                      editorSeekBar.progress = currentVal.toInt().coerceIn(0, 100)
+                      editorParamLabel.text = String.format(Locale.US, "%s: %.0f", fullName.uppercase(Locale.US), currentVal)
+                  } else {
+                      editorSeekBar.max = 200
+                      editorSeekBar.progress = (currentVal + 100f).toInt().coerceIn(0, 200)
+                      editorParamLabel.text = String.format(Locale.US, "%s: %+.0f", fullName.uppercase(Locale.US), currentVal)
+                  }
+                  snapseedToolPill.text = String.format(Locale.US, "↕ %s   %+.0f", fullName, currentVal)
+              }
+
+              private fun setSnapseedToolValue(newVal: Float) {
+                  val clamped = if (editorActiveIdx == 7) newVal.coerceIn(0f, 100f) else newVal.coerceIn(-100f, 100f)
+                  tuneValues[editorActiveIdx] = clamped
+                  activeLookName = "CUSTOM"
+                  updateLookChipsHighlight()
+
+                  val fullName = snapseedTools[editorActiveIdx].second
+                  if (editorActiveIdx == 7) {
+                      editorSeekBar.progress = clamped.toInt()
+                      editorParamLabel.text = String.format(Locale.US, "%s: %.0f", fullName.uppercase(Locale.US), clamped)
+                  } else {
+                      editorSeekBar.progress = (clamped + 100f).toInt()
+                      editorParamLabel.text = String.format(Locale.US, "%s: %+.0f", fullName.uppercase(Locale.US), clamped)
+                  }
+                  snapseedToolPill.text = String.format(Locale.US, "↕ %s   %+.0f", fullName, clamped)
                   scheduleEditorRender()
+              }
+
+              private fun showSnapseedToolPopup() {
+                  val names = snapseedTools.mapIndexed { idx, (_, title) ->
+                      val v = tuneValues[idx]
+                      String.format(Locale.US, "%s (%+.0f)", title, v)
+                  }.toTypedArray()
+                  AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                      .setTitle("Tune Image")
+                      .setSingleChoiceItems(names, editorActiveIdx) { dialog, which ->
+                          selectSnapseedTool(which)
+                          dialog.dismiss()
+                      }
+                      .show()
               }
 
               private fun scheduleEditorRender() {
@@ -652,7 +656,7 @@ jobs:
                   backgroundHandler.post {
                       editorRenderPending = false
                       val src = editorSourceBitmap ?: return@post
-                      val graded = applyCameraRawGrade(src)
+                      val graded = applySnapseedTuneGrade(src)
                       val hist = computeBitmapHistogram(graded)
                       runOnUiThread {
                           if (editorModal.visibility != View.VISIBLE) {
@@ -667,37 +671,41 @@ jobs:
                   }
               }
 
-              private fun applyCameraRawGrade(src: Bitmap): Bitmap {
+              private fun applySnapseedTuneGrade(src: Bitmap): Bitmap {
                   val w = src.width
                   val h = src.height
                   val pixels = IntArray(w * h)
                   src.getPixels(pixels, 0, w, 0, 0, w, h)
 
-                  val expMult = 2.0f.pow(editExposure)
-                  val contrastFactor = ((100f + editContrast) / 100f).pow(1.4f)
-                  val highAmt = editHighlights / 100f
-                  val shadAmt = editShadows / 100f
-                  val tempShift = (editTemp / 50f) * 0.16f
-                  val tintShift = (editTint / 50f) * 0.14f
-                  val vibAmt = (editVibrance / 50f) * 0.55f
-                  val vigAmt = (editVignette / 100f) * 0.72f
+                  // Snapseed Tune Image parameters (-100 to +100)
+                  val bri = tuneValues[0] / 100f          // Brightness
+                  val con = tuneValues[1] / 100f          // Contrast
+                  val sat = tuneValues[2] / 100f          // Saturation
+                  val amb = tuneValues[3] / 100f          // Ambiance (local S-curve + micro-saturation)
+                  val hig = tuneValues[4] / 100f          // Highlights
+                  val sha = tuneValues[5] / 100f          // Shadows
+                  val wrm = tuneValues[6] / 100f          // Warmth
+                  val vig = (tuneValues[7] / 100f) * 0.72f // Vignette
 
-                  // Precompute 256-entry tonal LUT for Exposure + Highlights + Shadows + Contrast
+                  val expMult = 2.0f.pow(bri * 1.15f)
+                  val contrastFactor = (1f + con * 0.55f + amb * 0.18f).coerceIn(0.35f, 1.85f)
+                  val satMult = (1f + sat + amb * 0.22f).coerceIn(0f, 2.2f)
+                  val tempShift = wrm * 0.18f
+
                   val toneLut = FloatArray(256)
                   for (i in 0..255) {
                       var v = (i / 255f) * expMult
                       v = v.coerceIn(0f, 1.4f)
 
-                      // Shadow lift / crush (smoothly targets lower luminance)
-                      val shadWeight = (1f - v.coerceIn(0f, 1f)).pow(2.2f)
-                      v += shadAmt * 0.35f * shadWeight
+                      // Shadows + Ambiance shadow opening
+                      val shadWeight = (1f - v.coerceIn(0f, 1f)).pow(2.1f)
+                      v += (sha * 0.34f + amb * 0.14f) * shadWeight
 
-                      // Highlight recovery / boost (smoothly targets upper luminance)
-                      val highWeight = v.coerceIn(0f, 1f).pow(2.2f)
-                      v += highAmt * 0.35f * highWeight
+                      // Highlights + Ambiance highlight roll-off
+                      val highWeight = v.coerceIn(0f, 1f).pow(2.1f)
+                      v += (hig * 0.34f - amb * 0.10f) * highWeight
 
                       v = v.coerceIn(0f, 1f)
-                      // Contrast around mid-gray 0.5
                       v = ((v - 0.5f) * contrastFactor + 0.5f).coerceIn(0f, 1f)
                       toneLut[i] = v
                   }
@@ -727,28 +735,22 @@ jobs:
                           var g = (gIn / 255f) * lumScale
                           var b = (bIn / 255f) * lumScale
 
-                          // White balance Temp & Tint
-                          r += tempShift + tintShift * 0.5f
-                          g -= tintShift * 0.7f
-                          b -= tempShift - tintShift * 0.5f
+                          // Warmth
+                          r += tempShift
+                          g += tempShift * 0.12f
+                          b -= tempShift
 
-                          // Smart Vibrance (boosts less-saturated pixels more strongly)
-                          if (abs(vibAmt) > 0.005f) {
-                              val maxC = max(r, max(g, b))
-                              val minC = min(r, min(g, b))
-                              val sat = maxC - minC
-                              val l = (r + g + b) / 3f
-                              val boost = 1f + vibAmt * (1f - sat.coerceIn(0f, 1f))
-                              r = l + (r - l) * boost
-                              g = l + (g - l) * boost
-                              b = l + (b - l) * boost
-                          }
+                          // Saturation + Ambiance richness
+                          val l = 0.299f * r + 0.587f * g + 0.114f * b
+                          r = l + (r - l) * satMult
+                          g = l + (g - l) * satMult
+                          b = l + (b - l) * satMult
 
-                          // Darkroom Vignette
-                          if (vigAmt > 0.005f) {
+                          // Vignette
+                          if (vig > 0.005f) {
                               val dx = x - cx
                               val normDist = (dx * dx + dySq) / maxDistSq
-                              val vigFactor = (1f - vigAmt * normDist * normDist).coerceIn(0.15f, 1f)
+                              val vigFactor = (1f - vig * normDist * normDist).coerceIn(0.15f, 1f)
                               r *= vigFactor
                               g *= vigFactor
                               b *= vigFactor
@@ -764,32 +766,80 @@ jobs:
                   return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
               }
 
-              private fun saveEditedCopyToGallery() {
+              private fun saveSnapseedCopyWithExif() {
                   val item = galleryItems.getOrNull(galleryIndex) ?: return
-                  Toast.makeText(this, "Exporting high-res Camera Raw edit...", Toast.LENGTH_SHORT).show()
+                  Toast.makeText(this, "Exporting edit__ copy with original EXIF...", Toast.LENGTH_SHORT).show()
+
                   backgroundHandler.post {
-                      val fullSrc = decodeSampledBitmapFromUri(item.uri, 2560) ?: return@post
-                      val fullGraded = applyCameraRawGrade(fullSrc)
+                      val fullSrc = decodeSampledBitmapFromUri(item.uri, 4000) ?: return@post
+                      val fullGraded = applySnapseedTuneGrade(fullSrc)
                       fullSrc.recycle()
 
-                      val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                      val outName = "EDIT_${ts}.jpg"
+                      // Write to temp file first so ExifInterface can copy all original camera tags
+                      val tempFile = File(cacheDir, "snapseed_style_export.jpg")
+                      FileOutputStream(tempFile).use { out ->
+                          fullGraded.compress(Bitmap.CompressFormat.JPEG, 97, out)
+                      }
+                      fullGraded.recycle()
+
+                      // Copy full EXIF metadata from original photo (Snapseed-style EXIF preservation)
+                      try {
+                          contentResolver.openInputStream(item.uri)?.use { srcStream ->
+                              val srcExif = ExifInterface(srcStream)
+                              val dstExif = ExifInterface(tempFile.absolutePath)
+                              val tagsToCopy = arrayOf(
+                                  ExifInterface.TAG_MAKE,
+                                  ExifInterface.TAG_MODEL,
+                                  ExifInterface.TAG_DATETIME,
+                                  ExifInterface.TAG_DATETIME_ORIGINAL,
+                                  ExifInterface.TAG_DATETIME_DIGITIZED,
+                                  ExifInterface.TAG_EXPOSURE_TIME,
+                                  ExifInterface.TAG_F_NUMBER,
+                                  ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+                                  ExifInterface.TAG_FOCAL_LENGTH,
+                                  ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,
+                                  ExifInterface.TAG_WHITE_BALANCE,
+                                  ExifInterface.TAG_FLASH,
+                                  ExifInterface.TAG_METERING_MODE,
+                                  ExifInterface.TAG_EXPOSURE_BIAS_VALUE,
+                                  ExifInterface.TAG_GPS_LATITUDE,
+                                  ExifInterface.TAG_GPS_LATITUDE_REF,
+                                  ExifInterface.TAG_GPS_LONGITUDE,
+                                  ExifInterface.TAG_GPS_LONGITUDE_REF
+                              )
+                              for (tag in tagsToCopy) {
+                                  srcExif.getAttribute(tag)?.let { value ->
+                                      dstExif.setAttribute(tag, value)
+                                  }
+                              }
+                              dstExif.setAttribute(ExifInterface.TAG_SOFTWARE, "ProManualCam Darkroom")
+                              dstExif.saveAttributes()
+                          }
+                      } catch (_: Exception) {}
+
+                      // Snapseed naming style: edit__<original_base>.jpg
+                      val cleanBase = item.displayName
+                          .removePrefix("edit__")
+                          .removePrefix("snapseed__")
+                          .substringBeforeLast(".")
+                      val outName = "edit__${cleanBase}.jpg"
+
                       val values = ContentValues().apply {
                           put(MediaStore.Images.Media.DISPLAY_NAME, outName)
                           put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                           put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/ProManualCam")
                       }
-                      contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { uri ->
-                          contentResolver.openOutputStream(uri)?.use { out ->
-                              fullGraded.compress(Bitmap.CompressFormat.JPEG, 97, out)
+                      contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { outUri ->
+                          contentResolver.openOutputStream(outUri)?.use { out ->
+                              tempFile.inputStream().use { input -> input.copyTo(out) }
                           }
                       }
-                      fullGraded.recycle()
+                      tempFile.delete()
 
                       val updatedList = queryCapturedPhotos()
                       runOnUiThread {
-                          Toast.makeText(this, "Saved $outName to DCIM/ProManualCam", Toast.LENGTH_SHORT).show()
-                          closeMiniCameraRawEditor()
+                          Toast.makeText(this, "Saved $outName (with EXIF) to DCIM/ProManualCam", Toast.LENGTH_SHORT).show()
+                          closeSnapseedEditor()
                           if (updatedList.isNotEmpty()) {
                               galleryItems.clear()
                               galleryItems.addAll(updatedList)
@@ -1043,7 +1093,7 @@ jobs:
                   return allFiles
                       .filter { it.second.endsWith(".jpg", ignoreCase = true) || it.second.endsWith(".jpeg", ignoreCase = true) }
                       .map { (uri, name, dateMs) ->
-                          val base = name.substringBeforeLast(".")
+                          val base = name.removePrefix("edit__").removePrefix("snapseed__").substringBeforeLast(".")
                           val rawUri = dngByBase[base]
                           val meta = metaMap[name] ?: Triple(0L, 0, 0)
                           CapturedPhotoItem(
@@ -1215,7 +1265,7 @@ jobs:
                   AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                       .setTitle("Delete Photo?")
                       .setMessage(
-                          if (item.hasRawCompanion)
+                          if (item.hasRawCompanion && !item.displayName.startsWith("edit__"))
                               "Delete both ${item.displayName} and its matching .DNG RAW file?"
                           else
                               "Delete ${item.displayName}?"
@@ -1223,7 +1273,9 @@ jobs:
                       .setPositiveButton("Delete") { _, _ ->
                           try {
                               contentResolver.delete(item.uri, null, null)
-                              item.rawUri?.let { contentResolver.delete(it, null, null) }
+                              if (!item.displayName.startsWith("edit__")) {
+                                  item.rawUri?.let { contentResolver.delete(it, null, null) }
+                              }
                           } catch (_: Exception) {}
                           galleryItems.removeAt(galleryIndex)
                           if (galleryItems.isEmpty()) {
@@ -1268,7 +1320,7 @@ jobs:
               }
 
               private fun startBackgroundThread() {
-                  backgroundThread = HandlerThread("ProCamV34Bg").also { it.start() }
+                  backgroundThread = HandlerThread("ProCamV35Bg").also { it.start() }
                   backgroundHandler = Handler(backgroundThread.looper)
               }
 
@@ -1909,9 +1961,9 @@ jobs:
               }
 
               // =====================================================================
-              // PROSHOT V3.4 UI + GALLERY + MINI CAMERA RAW DARKROOM MODAL
+              // PROSHOT V3.5 UI + GALLERY + SNAPSEED GESTURE DARKROOM MODAL
               // =====================================================================
-              private fun buildProShotV34Interface(): View {
+              private fun buildProShotV35Interface(): View {
                   val outerFrame = FrameLayout(this).apply {
                       setBackgroundColor(Color.parseColor("#0B0A09"))
                   }
@@ -2312,7 +2364,7 @@ jobs:
                   outerFrame.addView(cameraRoot)
 
                   // =================================================================
-                  // FULL-SCREEN IN-APP GALLERY + EDIT LAUNCHER
+                  // FULL-SCREEN IN-APP GALLERY + SNAPSEED EDITOR LAUNCHER
                   // =================================================================
                   galleryModal = FrameLayout(this).apply {
                       visibility = View.GONE
@@ -2458,7 +2510,7 @@ jobs:
                       setBackgroundColor(Color.parseColor("#121110"))
                   }
 
-                  val editPhotoBtn = makeChip("EDIT", true) { openMiniCameraRawEditor() }
+                  val editPhotoBtn = makeChip("EDIT", true) { openSnapseedEditor() }
                   galleryInfoBtn = makeChip("INFO", true) {
                       galleryInfoVisible = !galleryInfoVisible
                       galleryInfoDrawer.visibility = if (galleryInfoVisible) View.VISIBLE else View.GONE
@@ -2481,7 +2533,7 @@ jobs:
                   outerFrame.addView(galleryModal)
 
                   // =================================================================
-                  // MINI CAMERA RAW DARKROOM EDITOR MODAL
+                  // SNAPSEED-STYLE GESTURE DARKROOM ("TUNE IMAGE" & "LOOKS") MODAL
                   // =================================================================
                   editorModal = FrameLayout(this).apply {
                       visibility = View.GONE
@@ -2511,9 +2563,9 @@ jobs:
                       setBackgroundColor(Color.parseColor("#121110"))
                   }
 
-                  val cancelEditBtn = makeChip("CANCEL", false) { closeMiniCameraRawEditor() }
+                  val cancelEditBtn = makeChip("✕", false) { closeSnapseedEditor() }
 
-                  val holdOrigBtn = makeChip("ORIG", false) {}.apply {
+                  val holdOrigBtn = makeChip("COMPARE", false) {}.apply {
                       setOnTouchListener { v, ev ->
                           when (ev.action) {
                               MotionEvent.ACTION_DOWN -> {
@@ -2530,13 +2582,10 @@ jobs:
                   }
 
                   val resetEditBtn = makeChip("RESET", false) {
-                      editExposure = 0f; editContrast = 0f; editHighlights = 0f; editShadows = 0f
-                      editTemp = 0f; editTint = 0f; editVibrance = 0f; editVignette = 0f
-                      selectEditorParam(editorActiveParam)
-                      scheduleEditorRender()
+                      applySnapseedLook("CURRENT", floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
                   }
 
-                  val saveEditBtn = makeChip("SAVE COPY", true) { saveEditedCopyToGallery() }
+                  val saveEditBtn = makeChip("EXPORT ✓", true) { saveSnapseedCopyWithExif() }
 
                   listOf(cancelEditBtn, holdOrigBtn, resetEditBtn, saveEditBtn).forEachIndexed { i, b ->
                       b.gravity = Gravity.CENTER
@@ -2559,14 +2608,89 @@ jobs:
                       )
                   }
 
+                  // Snapseed-style Floating Pill (Tap to pick tool, or Swipe Up/Down on photo)
+                  snapseedToolPill = TextView(this).apply {
+                      text = "↕ Brightness   +0"
+                      textSize = 12f
+                      typeface = Typeface.MONOSPACE
+                      setTextColor(Color.parseColor("#F5F3EF"))
+                      setPadding(24, 12, 24, 12)
+                      background = GradientDrawable().apply {
+                          cornerRadius = 999f
+                          setColor(Color.argb(205, 22, 21, 19))
+                          setStroke(2, Color.parseColor("#E09F5A"))
+                      }
+                      layoutParams = FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          Gravity.TOP or Gravity.START
+                      ).apply { setMargins(20, 18, 0, 0) }
+                      setOnClickListener { showSnapseedToolPopup() }
+                  }
+
                   editorHistView = RgbHistogramView(this).apply {
-                      layoutParams = FrameLayout.LayoutParams(220, 96, Gravity.TOP or Gravity.END).apply {
-                          setMargins(0, 16, 16, 0)
+                      layoutParams = FrameLayout.LayoutParams(210, 92, Gravity.TOP or Gravity.END).apply {
+                          setMargins(0, 18, 18, 0)
                       }
                   }
 
+                  snapseedGestureHint = TextView(this).apply {
+                      text = "SWIPE ↕ TOOL   ·   SWIPE ↔ ADJUST"
+                      textSize = 10f
+                      typeface = Typeface.MONOSPACE
+                      setTextColor(Color.argb(190, 245, 243, 239))
+                      setPadding(18, 8, 18, 8)
+                      background = GradientDrawable().apply {
+                          cornerRadius = 999f
+                          setColor(Color.argb(150, 18, 17, 16))
+                      }
+                      layoutParams = FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                      ).apply { setMargins(0, 0, 0, 16) }
+                  }
+
+                  // Snapseed Signature 2-Axis Touch Gesture on Image
+                  editorCenter.setOnTouchListener { _, ev ->
+                      when (ev.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              gestureStartX = ev.x
+                              gestureStartY = ev.y
+                              gestureLastStepY = ev.y
+                              gestureStartVal = tuneValues[editorActiveIdx]
+                              gestureAxisLocked = 0
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              val dx = ev.x - gestureStartX
+                              val dy = ev.y - gestureStartY
+                              if (gestureAxisLocked == 0 && (abs(dx) > 22f || abs(dy) > 22f)) {
+                                  gestureAxisLocked = if (abs(dx) >= abs(dy)) 1 else 2
+                              }
+                              if (gestureAxisLocked == 1) {
+                                  val deltaVal = (dx / max(240f, editorCenter.width * 0.65f)) * 100f
+                                  setSnapseedToolValue(gestureStartVal + deltaVal)
+                              } else if (gestureAxisLocked == 2) {
+                                  val stepDy = ev.y - gestureLastStepY
+                                  if (abs(stepDy) > 75f) {
+                                      val dir = if (stepDy > 0) 1 else -1
+                                      val nextIdx = (editorActiveIdx + dir + snapseedTools.size) % snapseedTools.size
+                                      selectSnapseedTool(nextIdx)
+                                      snapseedToolPill.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                      gestureLastStepY = ev.y
+                                      gestureStartX = ev.x
+                                      gestureStartVal = tuneValues[editorActiveIdx]
+                                  }
+                              }
+                          }
+                      }
+                      true
+                  }
+
                   editorCenter.addView(editorPreviewView)
+                  editorCenter.addView(snapseedToolPill)
                   editorCenter.addView(editorHistView)
+                  editorCenter.addView(snapseedGestureHint)
                   editorLayout.addView(editorCenter)
 
                   editorBottomDeck = LinearLayout(this).apply {
@@ -2575,27 +2699,63 @@ jobs:
                       setBackgroundColor(Color.parseColor("#121110"))
                   }
 
+                  // Sub-mode switcher: TUNE IMAGE vs LOOKS
+                  val subModeRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER
+                      setPadding(0, 2, 0, 10)
+                  }
+                  modeTuneTab = TextView(this).apply {
+                      text = "TUNE IMAGE"
+                      textSize = 11f
+                      typeface = Typeface.MONOSPACE
+                      gravity = Gravity.CENTER
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                      setPadding(0, 8, 0, 8)
+                      setOnClickListener { switchEditorSubMode(isLooks = false) }
+                  }
+                  modeLooksTab = TextView(this).apply {
+                      text = "LOOKS"
+                      textSize = 11f
+                      typeface = Typeface.MONOSPACE
+                      gravity = Gravity.CENTER
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                      setPadding(0, 8, 0, 8)
+                      setOnClickListener { switchEditorSubMode(isLooks = true) }
+                  }
+                  subModeRow.addView(modeTuneTab)
+                  subModeRow.addView(modeLooksTab)
+                  editorBottomDeck.addView(subModeRow)
+
+                  // Tune Image Deck
+                  tuneDeckContainer = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                  }
+
                   editorParamLabel = TextView(this).apply {
-                      text = "EXPOSURE: +0.00 EV"
+                      text = "BRIGHTNESS: +0"
                       setTextColor(Color.parseColor("#F5F3EF"))
                       textSize = 12f
                       typeface = Typeface.MONOSPACE
                       gravity = Gravity.CENTER
-                      setPadding(0, 4, 0, 8)
+                      setPadding(0, 4, 0, 6)
                   }
-                  editorBottomDeck.addView(editorParamLabel)
+                  tuneDeckContainer.addView(editorParamLabel)
 
                   editorSeekBar = SeekBar(this).apply {
-                      setPadding(8, 12, 8, 18)
+                      setPadding(8, 10, 8, 16)
                       setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                           override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                              if (fromUser) onEditorSliderChanged(p)
+                              if (fromUser) {
+                                  val v = if (editorActiveIdx == 7) p.toFloat() else (p - 100f)
+                                  setSnapseedToolValue(v)
+                              }
                           }
                           override fun onStartTrackingTouch(sb: SeekBar?) {}
                           override fun onStopTrackingTouch(sb: SeekBar?) {}
                       })
                   }
-                  editorBottomDeck.addView(editorSeekBar)
+                  tuneDeckContainer.addView(editorSeekBar)
 
                   val tabScroll = HorizontalScrollView(this).apply {
                       isHorizontalScrollBarEnabled = false
@@ -2603,20 +2763,46 @@ jobs:
                   val tabStrip = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                   }
-                  editorParamsList.forEach { (key, _) ->
+                  snapseedTools.forEachIndexed { idx, (key, _) ->
                       val t = TextView(this).apply {
                           text = key
                           textSize = 12f
                           typeface = Typeface.MONOSPACE
                           gravity = Gravity.CENTER
-                          setPadding(24, 14, 24, 14)
-                          setOnClickListener { selectEditorParam(key) }
+                          setPadding(24, 12, 24, 12)
+                          setOnClickListener { selectSnapseedTool(idx) }
                       }
                       editorTabViews[key] = t
                       tabStrip.addView(t)
                   }
                   tabScroll.addView(tabStrip)
-                  editorBottomDeck.addView(tabScroll)
+                  tuneDeckContainer.addView(tabScroll)
+                  editorBottomDeck.addView(tuneDeckContainer)
+
+                  // Looks Strip
+                  looksStripScroll = HorizontalScrollView(this).apply {
+                      isHorizontalScrollBarEnabled = false
+                      visibility = View.GONE
+                      setPadding(0, 14, 0, 14)
+                  }
+                  val looksRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                  }
+                  snapseedLooks.forEach { (lookName, lookVals) ->
+                      val chip = makeChip(lookName, lookName == "CURRENT") {
+                          applySnapseedLook(lookName, lookVals)
+                      }.apply {
+                          setPadding(24, 16, 24, 16)
+                          layoutParams = LinearLayout.LayoutParams(
+                              LinearLayout.LayoutParams.WRAP_CONTENT,
+                              LinearLayout.LayoutParams.WRAP_CONTENT
+                          ).apply { rightMargin = 12 }
+                      }
+                      lookChipViews[lookName] = chip
+                      looksRow.addView(chip)
+                  }
+                  looksStripScroll.addView(looksRow)
+                  editorBottomDeck.addView(looksStripScroll)
 
                   editorLayout.addView(editorBottomDeck)
                   editorModal.addView(editorLayout)
