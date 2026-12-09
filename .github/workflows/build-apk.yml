@@ -68,8 +68,8 @@ jobs:
                   applicationId = "com.mahmoud.promanualcam"
                   minSdk = 29
                   targetSdk = 35
-                  versionCode = 12
-                  versionName = "3.9"
+                  versionCode = 13
+                  versionName = "4.0"
               }
               buildTypes {
                   release {
@@ -167,7 +167,7 @@ jobs:
           </manifest>
           EOF
 
-      - name: Write MainActivity.kt (v3.9 Interactive Draggable Crop Box & Handles)
+      - name: Write MainActivity.kt (v4.0 Crop Offset, Magnetic 0° Straighten & 90° Rotation)
         run: |
           cat << 'EOF' > app/src/main/java/com/mahmoud/promanualcam/MainActivity.kt
           package com.mahmoud.promanualcam
@@ -277,6 +277,7 @@ jobs:
               private lateinit var cropDeckContainer: LinearLayout
               private lateinit var straightenLabel: TextView
               private lateinit var straightenSeekBar: SeekBar
+              private lateinit var flipCropBtn: TextView
               private lateinit var modeTuneTab: TextView
               private lateinit var modeLooksTab: TextView
               private lateinit var modeCropTab: TextView
@@ -418,8 +419,11 @@ jobs:
               private var activeLookName = "CURRENT"
               private val tuneValues = FloatArray(9)
               private var cropAspectChoice = 0 // 0=FREE, 1=4:3, 2=16:9, 3=1:1, 4=3:2
-              private var cropNormRect = RectF(0f, 0f, 1f, 1f) // Normalized [0..1] crop region on image
+              private var cropNormRect = RectF(0f, 0f, 1f, 1f)
               private var straightenAngleDeg = 0f
+              private var quarterTurns90 = 0 // 0, 1, 2, 3 (90 deg steps)
+              private var flipHorizontal = false
+              private var wasStraightenZero = true
               @Volatile private var editorRenderPending = false
 
               private var gestureStartX = 0f
@@ -536,7 +540,7 @@ jobs:
                       }
                   })
 
-                  setContentView(buildProShotV39Interface())
+                  setContentView(buildProShotV40Interface())
                   applySafeSystemBarInsets()
                   hudOverlay.setGridMode(gridMode)
                   hudOverlay.setAspectMask(aspectMode)
@@ -663,6 +667,10 @@ jobs:
               // =====================================================================
               // SNAPSEED-STYLE "TUNE", "LOOKS" & INTERACTIVE "CROP" ENGINE
               // =====================================================================
+              private fun getOrientedSourceDimensions(src: Bitmap): Pair<Int, Int> {
+                  return if (quarterTurns90 % 2 == 1) Pair(src.height, src.width) else Pair(src.width, src.height)
+              }
+
               private fun openSnapseedEditor() {
                   val item = galleryItems.getOrNull(galleryIndex) ?: return
                   for (i in tuneValues.indices) tuneValues[i] = 0f
@@ -670,6 +678,9 @@ jobs:
                   cropAspectChoice = 0
                   cropNormRect = RectF(0f, 0f, 1f, 1f)
                   straightenAngleDeg = 0f
+                  quarterTurns90 = 0
+                  flipHorizontal = false
+                  wasStraightenZero = true
 
                   backgroundHandler.post {
                       val bmp = decodeSampledBitmapFromUri(item.uri, 1280) ?: return@post
@@ -683,6 +694,7 @@ jobs:
                           selectSnapseedTool(0)
                           updateLookChipsHighlight()
                           updateCropChipsHighlight()
+                          styleChip(flipCropBtn, false)
                           straightenSeekBar.progress = 150
                           straightenLabel.text = "STRAIGHTEN: 0.0° · DRAG CORNERS TO CROP"
                           scheduleEditorRender()
@@ -711,12 +723,16 @@ jobs:
                   snapseedToolPill.visibility = if (mode == 0) View.VISIBLE else View.GONE
                   snapseedGestureHint.visibility = if (mode == 0) View.VISIBLE else View.GONE
 
-                  // In CROP mode (2), show uncropped image with interactive draggable crop handles!
-                  // When leaving CROP mode into TUNE/LOOKS, preview the cropped result!
+                  // Add comfortable screen-edge offset in CROP mode so handles never touch phone edges
+                  val cropPad = if (mode == 2) 56 else 0
+                  editorPreviewView.setPadding(cropPad, cropPad, cropPad, cropPad)
+                  interactiveCropOverlay.setEdgeOffsetPx(cropPad.toFloat())
                   interactiveCropOverlay.visibility = if (mode == 2) View.VISIBLE else View.GONE
+
                   if (mode == 2) {
                       editorSourceBitmap?.let { src ->
-                          interactiveCropOverlay.syncImageGeometry(src.width, src.height, cropNormRect, cropAspectChoice)
+                          val (ow, oh) = getOrientedSourceDimensions(src)
+                          interactiveCropOverlay.syncImageGeometry(ow, oh, cropNormRect, cropAspectChoice)
                       }
                       scheduleEditorRender()
                   } else if (prevMode == 2) {
@@ -805,11 +821,15 @@ jobs:
                   val applyCropNow = (editorSubMode != 2)
                   val rectSnapshot = RectF(cropNormRect)
                   val angleSnapshot = straightenAngleDeg
+                  val turnsSnapshot = quarterTurns90
+                  val flipSnapshot = flipHorizontal
 
                   backgroundHandler.post {
                       editorRenderPending = false
                       val src = editorSourceBitmap ?: return@post
-                      val geomBmp = applyStraightenAndNormCrop(src, angleSnapshot, rectSnapshot, applyCropNow)
+                      val geomBmp = applyOrientationStraightenAndCrop(
+                          src, turnsSnapshot, flipSnapshot, angleSnapshot, rectSnapshot, applyCropNow
+                      )
                       val graded = applySnapseedTuneGrade(geomBmp)
                       if (geomBmp != src) geomBmp.recycle()
 
@@ -827,8 +847,10 @@ jobs:
                   }
               }
 
-              private fun applyStraightenAndNormCrop(
+              private fun applyOrientationStraightenAndCrop(
                   src: Bitmap,
+                  turns90: Int,
+                  flipH: Boolean,
                   angleDeg: Float,
                   normRect: RectF,
                   shouldCrop: Boolean
@@ -836,12 +858,25 @@ jobs:
                   var working = src
                   var shouldRecycleWorking = false
 
+                  // 1. Apply 90-degree rotations & horizontal flip first
+                  if (turns90 != 0 || flipH) {
+                      val m = Matrix()
+                      if (flipH) m.postScale(-1f, 1f, src.width / 2f, src.height / 2f)
+                      if (turns90 != 0) m.postRotate(turns90 * 90f)
+                      val oriented = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+                      if (oriented != src) {
+                          working = oriented
+                          shouldRecycleWorking = true
+                      }
+                  }
+
+                  // 2. Apply fine horizon straighten rotation with auto-zoom edge protection
                   if (abs(angleDeg) >= 0.05f) {
                       val rad = Math.toRadians(abs(angleDeg).toDouble())
                       val cosA = cos(rad).toFloat()
                       val sinA = sin(rad).toFloat()
-                      val w = src.width.toFloat()
-                      val h = src.height.toFloat()
+                      val w = working.width.toFloat()
+                      val h = working.height.toFloat()
                       val zoomFix = max((w * cosA + h * sinA) / w, (w * sinA + h * cosA) / h)
 
                       val m = Matrix().apply {
@@ -850,15 +885,17 @@ jobs:
                           postScale(zoomFix, zoomFix)
                           postTranslate(w / 2f, h / 2f)
                       }
-                      val rotBmp = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+                      val rotBmp = Bitmap.createBitmap(working.width, working.height, Bitmap.Config.ARGB_8888)
                       val canvas = Canvas(rotBmp)
-                      canvas.drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+                      canvas.drawBitmap(working, m, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+                      if (shouldRecycleWorking) working.recycle()
                       working = rotBmp
                       shouldRecycleWorking = true
                   }
 
                   if (!shouldCrop) return working
 
+                  // 3. Apply interactive normalized crop rectangle
                   val hasCustomCrop = normRect.left > 0.005f || normRect.top > 0.005f ||
                       normRect.right < 0.995f || normRect.bottom < 0.995f
                   if (!hasCustomCrop) return working
@@ -971,11 +1008,15 @@ jobs:
                   val item = galleryItems.getOrNull(galleryIndex) ?: return
                   val rectSnapshot = RectF(cropNormRect)
                   val angleSnapshot = straightenAngleDeg
+                  val turnsSnapshot = quarterTurns90
+                  val flipSnapshot = flipHorizontal
                   Toast.makeText(this, "Exporting edit__ copy with original EXIF...", Toast.LENGTH_SHORT).show()
 
                   backgroundHandler.post {
                       val fullSrc = decodeSampledBitmapFromUri(item.uri, 4000) ?: return@post
-                      val fullCropped = applyStraightenAndNormCrop(fullSrc, angleSnapshot, rectSnapshot, true)
+                      val fullCropped = applyOrientationStraightenAndCrop(
+                          fullSrc, turnsSnapshot, flipSnapshot, angleSnapshot, rectSnapshot, true
+                      )
                       if (fullCropped != fullSrc) fullSrc.recycle()
                       val fullGraded = applySnapseedTuneGrade(fullCropped)
                       fullCropped.recycle()
@@ -1527,7 +1568,7 @@ jobs:
               }
 
               private fun startBackgroundThread() {
-                  backgroundThread = HandlerThread("ProCamV39Bg").also { it.start() }
+                  backgroundThread = HandlerThread("ProCamV40Bg").also { it.start() }
                   backgroundHandler = Handler(backgroundThread.looper)
               }
 
@@ -2183,9 +2224,9 @@ jobs:
               }
 
               // =====================================================================
-              // PROSHOT V3.9 UI + INTERACTIVE DRAGGABLE CROP BOX DARKROOM
+              // PROSHOT V4.0 UI + CROP MARGIN + MAGNETIC 0° STRAIGHTEN + 90° ROTATE
               // =====================================================================
-              private fun buildProShotV39Interface(): View {
+              private fun buildProShotV40Interface(): View {
                   val outerFrame = FrameLayout(this).apply {
                       setBackgroundColor(Color.parseColor("#0B0A09"))
                   }
@@ -2826,8 +2867,12 @@ jobs:
                       cropAspectChoice = 0
                       cropNormRect = RectF(0f, 0f, 1f, 1f)
                       straightenAngleDeg = 0f
+                      quarterTurns90 = 0
+                      flipHorizontal = false
+                      wasStraightenZero = true
                       straightenSeekBar.progress = 150
                       straightenLabel.text = "STRAIGHTEN: 0.0° · DRAG CORNERS TO CROP"
+                      styleChip(flipCropBtn, false)
                       editorSourceBitmap?.let { src ->
                           interactiveCropOverlay.resetCropBox(src.width, src.height, 0)
                       }
@@ -3065,15 +3110,28 @@ jobs:
                   }
                   cropDeckContainer.addView(straightenLabel)
 
+                  // Straighten SeekBar with magnetic 0.0° snap detent (144..156 -> 150)
                   straightenSeekBar = SeekBar(this).apply {
                       max = 300
                       progress = 150
-                      setPadding(8, 10, 8, 16)
+                      setPadding(8, 10, 8, 12)
                       setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                           override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                               if (fromUser) {
-                                  straightenAngleDeg = (p - 150) / 10f
-                                  straightenLabel.text = String.format(Locale.US, "STRAIGHTEN: %+.1f° · DRAG CORNERS", straightenAngleDeg)
+                                  val snappedP = if (p in 144..156) 150 else p
+                                  if (snappedP != p) sb?.progress = 150
+                                  val isZeroNow = (snappedP == 150)
+                                  if (isZeroNow && !wasStraightenZero) {
+                                      sb?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                  }
+                                  wasStraightenZero = isZeroNow
+
+                                  straightenAngleDeg = (snappedP - 150) / 10f
+                                  straightenLabel.text = if (isZeroNow) {
+                                      "STRAIGHTEN: 0.0° (LEVEL) · DRAG CORNERS"
+                                  } else {
+                                      String.format(Locale.US, "STRAIGHTEN: %+.1f° · DRAG CORNERS", straightenAngleDeg)
+                                  }
                                   scheduleEditorRender()
                               }
                           }
@@ -3083,17 +3141,56 @@ jobs:
                   }
                   cropDeckContainer.addView(straightenSeekBar)
 
+                  // Row 1: 90° Rotation & Horizontal Flip controls
+                  val rotateFlipRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER
+                      setPadding(0, 0, 0, 10)
+                  }
+
+                  val rotate90Btn = makeChip("ROT 90° ↻", false) {
+                      quarterTurns90 = (quarterTurns90 + 1) % 4
+                      cropAspectChoice = 0
+                      cropNormRect = RectF(0f, 0f, 1f, 1f)
+                      updateCropChipsHighlight()
+                      editorSourceBitmap?.let { src ->
+                          val (ow, oh) = getOrientedSourceDimensions(src)
+                          interactiveCropOverlay.resetCropBox(ow, oh, 0)
+                      }
+                      scheduleEditorRender()
+                  }.apply {
+                      gravity = Gravity.CENTER
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                  }
+
+                  flipCropBtn = makeChip("FLIP ↔", false) {
+                      flipHorizontal = !flipHorizontal
+                      styleChip(flipCropBtn, flipHorizontal)
+                      scheduleEditorRender()
+                  }.apply {
+                      gravity = Gravity.CENTER
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                          leftMargin = 10
+                      }
+                  }
+
+                  rotateFlipRow.addView(rotate90Btn)
+                  rotateFlipRow.addView(flipCropBtn)
+                  cropDeckContainer.addView(rotateFlipRow)
+
+                  // Row 2: Aspect Ratio Presets
                   val cropRatioRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER
-                      setPadding(0, 4, 0, 12)
+                      setPadding(0, 2, 0, 10)
                   }
                   cropRatios.forEach { (ratioId, label) ->
                       val chip = makeChip(label, ratioId == 0) {
                           cropAspectChoice = ratioId
                           updateCropChipsHighlight()
                           editorSourceBitmap?.let { src ->
-                              interactiveCropOverlay.applyAspectRatioPreset(src.width, src.height, ratioId)
+                              val (ow, oh) = getOrientedSourceDimensions(src)
+                              interactiveCropOverlay.applyAspectRatioPreset(ow, oh, ratioId)
                           }
                       }.apply {
                           gravity = Gravity.CENTER
@@ -3255,7 +3352,7 @@ jobs:
               }
 
               // =====================================================================
-              // INTERACTIVE DRAGGABLE CROP BOX WITH CORNER HANDLES & DIMMED MASK
+              // INTERACTIVE DRAGGABLE CROP BOX WITH SCREEN OFFSET & CORNER HANDLES
               // =====================================================================
               private class InteractiveCropOverlayView(
                   context: Context,
@@ -3263,7 +3360,8 @@ jobs:
               ) : View(context) {
                   private var imgW = 1000
                   private var imgH = 1000
-                  private var aspectMode = 0 // 0=FREE, 1=4:3, 2=16:9, 3=1:1, 4=3:2
+                  private var aspectMode = 0
+                  private var edgeOffsetPx = 56f
                   private var normRect = RectF(0f, 0f, 1f, 1f)
 
                   private val imgBounds = RectF()
@@ -3289,6 +3387,11 @@ jobs:
                       style = Paint.Style.STROKE
                       strokeWidth = 10f
                       strokeCap = Paint.Cap.SQUARE
+                  }
+
+                  fun setEdgeOffsetPx(px: Float) {
+                      edgeOffsetPx = px
+                      invalidate()
                   }
 
                   fun resetCropBox(w: Int, h: Int, ratioMode: Int) {
@@ -3339,8 +3442,11 @@ jobs:
                   }
 
                   private fun computeDisplayBounds() {
-                      if (width == 0 || height == 0) return
-                      val scale = min(width.toFloat() / imgW, height.toFloat() / imgH)
+                      val availW = width - edgeOffsetPx * 2f
+                      val availH = height - edgeOffsetPx * 2f
+                      if (availW <= 10f || availH <= 10f) return
+
+                      val scale = min(availW / imgW, availH / imgH)
                       val dw = imgW * scale
                       val dh = imgH * scale
                       val left = (width - dw) / 2f
@@ -3371,7 +3477,7 @@ jobs:
                       computeDisplayBounds()
                       if (imgBounds.width() <= 10f || imgBounds.height() <= 10f) return true
 
-                      val hitRadius = 72f
+                      val hitRadius = 76f
                       when (event.actionMasked) {
                           MotionEvent.ACTION_DOWN -> {
                               lastX = event.x
@@ -3402,7 +3508,7 @@ jobs:
                                       val shiftY = dy.coerceIn(imgBounds.top - r.top, imgBounds.bottom - r.bottom)
                                       r.offset(shiftX, shiftY)
                                   }
-                                  1 -> { // Top-Left
+                                  1 -> {
                                       r.left = (r.left + dx).coerceIn(imgBounds.left, r.right - minBox)
                                       r.top = if (ratio != null) {
                                           (r.bottom - r.width() / ratio).coerceIn(imgBounds.top, r.bottom - minBox)
@@ -3411,7 +3517,7 @@ jobs:
                                       }
                                       if (ratio != null) r.left = r.right - r.height() * ratio
                                   }
-                                  2 -> { // Top-Right
+                                  2 -> {
                                       r.right = (r.right + dx).coerceIn(r.left + minBox, imgBounds.right)
                                       r.top = if (ratio != null) {
                                           (r.bottom - r.width() / ratio).coerceIn(imgBounds.top, r.bottom - minBox)
@@ -3420,7 +3526,7 @@ jobs:
                                       }
                                       if (ratio != null) r.right = r.left + r.height() * ratio
                                   }
-                                  3 -> { // Bottom-Left
+                                  3 -> {
                                       r.left = (r.left + dx).coerceIn(imgBounds.left, r.right - minBox)
                                       r.bottom = if (ratio != null) {
                                           (r.top + r.width() / ratio).coerceIn(r.top + minBox, imgBounds.bottom)
@@ -3429,7 +3535,7 @@ jobs:
                                       }
                                       if (ratio != null) r.left = r.right - r.height() * ratio
                                   }
-                                  4 -> { // Bottom-Right
+                                  4 -> {
                                       r.right = (r.right + dx).coerceIn(r.left + minBox, imgBounds.right)
                                       r.bottom = if (ratio != null) {
                                           (r.top + r.width() / ratio).coerceIn(r.top + minBox, imgBounds.bottom)
@@ -3461,13 +3567,11 @@ jobs:
                       computeDisplayBounds()
                       if (imgBounds.width() <= 10f) return
 
-                      // Dimmed dark mask outside the active crop rectangle
                       canvas.drawRect(imgBounds.left, imgBounds.top, imgBounds.right, cropPx.top, maskPaint)
                       canvas.drawRect(imgBounds.left, cropPx.bottom, imgBounds.right, imgBounds.bottom, maskPaint)
                       canvas.drawRect(imgBounds.left, cropPx.top, cropPx.left, cropPx.bottom, maskPaint)
                       canvas.drawRect(cropPx.right, cropPx.top, imgBounds.right, cropPx.bottom, maskPaint)
 
-                      // Rule-of-thirds grid inside crop box
                       val cw = cropPx.width()
                       val ch = cropPx.height()
                       canvas.drawLine(cropPx.left + cw / 3f, cropPx.top, cropPx.left + cw / 3f, cropPx.bottom, gridPaint)
@@ -3475,21 +3579,15 @@ jobs:
                       canvas.drawLine(cropPx.left, cropPx.top + ch / 3f, cropPx.right, cropPx.top + ch / 3f, gridPaint)
                       canvas.drawLine(cropPx.left, cropPx.top + 2f * ch / 3f, cropPx.right, cropPx.top + 2f * ch / 3f, gridPaint)
 
-                      // Outer crisp border
                       canvas.drawRect(cropPx, borderPaint)
 
-                      // Bold L-shaped corner handles
                       val arm = 36f
-                      // Top-Left
                       canvas.drawLine(cropPx.left, cropPx.top, cropPx.left + arm, cropPx.top, handlePaint)
                       canvas.drawLine(cropPx.left, cropPx.top, cropPx.left, cropPx.top + arm, handlePaint)
-                      // Top-Right
                       canvas.drawLine(cropPx.right - arm, cropPx.top, cropPx.right, cropPx.top, handlePaint)
                       canvas.drawLine(cropPx.right, cropPx.top, cropPx.right, cropPx.top + arm, handlePaint)
-                      // Bottom-Left
                       canvas.drawLine(cropPx.left, cropPx.bottom, cropPx.left + arm, cropPx.bottom, handlePaint)
                       canvas.drawLine(cropPx.left, cropPx.bottom - arm, cropPx.left, cropPx.bottom, handlePaint)
-                      // Bottom-Right
                       canvas.drawLine(cropPx.right - arm, cropPx.bottom, cropPx.right, cropPx.bottom, handlePaint)
                       canvas.drawLine(cropPx.right, cropPx.bottom - arm, cropPx.right, cropPx.bottom, handlePaint)
                   }
