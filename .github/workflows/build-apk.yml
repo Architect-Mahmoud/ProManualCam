@@ -68,8 +68,8 @@ jobs:
                   applicationId = "com.mahmoud.promanualcam"
                   minSdk = 29
                   targetSdk = 35
-                  versionCode = 9
-                  versionName = "3.6"
+                  versionCode = 10
+                  versionName = "3.7"
               }
               buildTypes {
                   release {
@@ -91,7 +91,6 @@ jobs:
           }
           EOF
 
-          # Generate Custom Camera Lens Adaptive Icon (or use app_icon.png if uploaded to repo root)
           if [ -f "app_icon.png" ]; then
             cp app_icon.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
             cp app_icon.png app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
@@ -116,16 +115,12 @@ jobs:
                 android:height="108dp"
                 android:viewportWidth="108"
                 android:viewportHeight="108">
-                <!-- Outer Lens Barrel Ring -->
                 <path android:strokeColor="#E09F5A" android:strokeWidth="3.2" android:fillColor="#1C1A18"
                       android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z"/>
-                <!-- Inner Glass Ring -->
                 <path android:strokeColor="#F5F3EF" android:strokeWidth="1.4" android:fillColor="#0E0D0C"
                       android:pathData="M54,32 A22,22 0 1,1 53.99,32 Z"/>
-                <!-- Aperture Blades -->
                 <path android:strokeColor="#E09F5A" android:strokeWidth="1.6"
                       android:pathData="M54,32 L64,48 M73,43 L58,54 M73,65 L54,60 M54,76 L44,60 M35,65 L50,54 M35,43 L54,48"/>
-                <!-- Center Glass Reflection -->
                 <path android:fillColor="#E09F5A"
                       android:pathData="M54,47 A7,7 0 1,1 53.99,47 Z"/>
                 <path android:fillColor="#FFFFFF"
@@ -172,7 +167,7 @@ jobs:
           </manifest>
           EOF
 
-      - name: Write MainActivity.kt (v3.6 Shutter Effect + Snapseed Darkroom)
+      - name: Write MainActivity.kt (v3.7 Landscape EXIF Fix + Rotating UI + Crop/Straighten)
         run: |
           cat << 'EOF' > app/src/main/java/com/mahmoud/promanualcam/MainActivity.kt
           package com.mahmoud.promanualcam
@@ -266,7 +261,7 @@ jobs:
               private lateinit var galleryRgbHist: RgbHistogramView
               private lateinit var galleryInfoBtn: TextView
 
-              // Snapseed-Style Darkroom Editor Modal Views
+              // Snapseed-Style Darkroom Editor Modal Views (Tune, Looks, Crop/Straighten)
               private lateinit var editorModal: FrameLayout
               private lateinit var editorTopBar: LinearLayout
               private lateinit var editorBottomDeck: LinearLayout
@@ -278,10 +273,15 @@ jobs:
               private lateinit var editorSeekBar: SeekBar
               private lateinit var tuneDeckContainer: LinearLayout
               private lateinit var looksStripScroll: HorizontalScrollView
+              private lateinit var cropDeckContainer: LinearLayout
+              private lateinit var straightenLabel: TextView
+              private lateinit var straightenSeekBar: SeekBar
               private lateinit var modeTuneTab: TextView
               private lateinit var modeLooksTab: TextView
+              private lateinit var modeCropTab: TextView
               private val editorTabViews = HashMap<String, TextView>()
               private val lookChipViews = HashMap<String, TextView>()
+              private val cropChipViews = HashMap<Int, TextView>()
 
               // Top Bar Chips
               private lateinit var statusHudText: TextView
@@ -312,6 +312,7 @@ jobs:
               private lateinit var shutterOuter: View
               private lateinit var shutterInner: View
               private lateinit var flipCamBtn: TextView
+              private val rotatableUiViews = ArrayList<View>()
 
               // Camera Streams
               private var jpegReader: ImageReader? = null
@@ -345,6 +346,9 @@ jobs:
               private var manualFocusDist: Float = 0.0f
               private var manualKelvin: Int = 5500
               private var zoomLevel: Float = 1.0f
+
+              // Device Physical Orientation (0 = Portrait, 90 = Landscape Left, -90 = Landscape Right, 180 = Upside Down)
+              @Volatile private var currentDeviceOrientationDeg: Int = 0
 
               // Pro Shooting Modes
               private var shootingMode = 0
@@ -405,12 +409,15 @@ jobs:
               private var galleryIndex = 0
               private var galleryInfoVisible = true
 
-              // Snapseed-Style Tune Image & Looks State (-100 to +100)
+              // Snapseed-Style Tune Image, Looks & Crop/Straighten State
               private var editorSourceBitmap: Bitmap? = null
               private var editorEditedBitmap: Bitmap? = null
               private var editorActiveIdx = 0
+              private var editorSubMode = 0 // 0 = Tune Image, 1 = Looks, 2 = Crop & Straighten
               private var activeLookName = "CURRENT"
-              private val tuneValues = FloatArray(8)
+              private val tuneValues = FloatArray(9) // 8 Snapseed Tune sliders + 9th Radial Spotlight
+              private var cropAspectChoice = 0 // 0=ORIG, 1=4:3, 2=16:9, 3=1:1, 4=3:2
+              private var straightenAngleDeg = 0f // -15.0 to +15.0
               @Volatile private var editorRenderPending = false
 
               private var gestureStartX = 0f
@@ -427,18 +434,27 @@ jobs:
                   Pair("HIG", "Highlights"),
                   Pair("SHA", "Shadows"),
                   Pair("WRM", "Warmth"),
-                  Pair("VIG", "Vignette")
+                  Pair("VIG", "Vignette"),
+                  Pair("SPOT", "Spotlight")
               )
 
               private val snapseedLooks = listOf(
-                  Pair("CURRENT", floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
-                  Pair("SMOOTH", floatArrayOf(8f, -12f, -8f, 18f, -20f, 22f, 6f, 10f)),
-                  Pair("POP", floatArrayOf(4f, 24f, 22f, 32f, -15f, 14f, 4f, 15f)),
-                  Pair("ACCENTUATE", floatArrayOf(0f, 16f, 14f, 40f, -25f, 20f, 8f, 18f)),
-                  Pair("FADED GLOW", floatArrayOf(12f, -22f, -18f, 15f, -30f, 35f, 16f, 25f)),
-                  Pair("MORNING", floatArrayOf(10f, 8f, 10f, 20f, -18f, 18f, -18f, 8f)),
-                  Pair("FINE ART", floatArrayOf(-4f, 30f, -100f, 28f, -25f, 15f, 0f, 30f)),
-                  Pair("SILHOUETTE", floatArrayOf(-24f, 42f, 12f, 22f, -10f, -55f, 14f, 35f))
+                  Pair("CURRENT", floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
+                  Pair("SMOOTH", floatArrayOf(8f, -12f, -8f, 18f, -20f, 22f, 6f, 10f, 15f)),
+                  Pair("POP", floatArrayOf(4f, 24f, 22f, 32f, -15f, 14f, 4f, 15f, 20f)),
+                  Pair("ACCENTUATE", floatArrayOf(0f, 16f, 14f, 40f, -25f, 20f, 8f, 18f, 25f)),
+                  Pair("FADED GLOW", floatArrayOf(12f, -22f, -18f, 15f, -30f, 35f, 16f, 25f, 10f)),
+                  Pair("MORNING", floatArrayOf(10f, 8f, 10f, 20f, -18f, 18f, -18f, 8f, 12f)),
+                  Pair("FINE ART", floatArrayOf(-4f, 30f, -100f, 28f, -25f, 15f, 0f, 30f, 35f)),
+                  Pair("SILHOUETTE", floatArrayOf(-24f, 42f, 12f, 22f, -10f, -55f, 14f, 35f, 25f))
+              )
+
+              private val cropRatios = listOf(
+                  Pair(0, "ORIG"),
+                  Pair(1, "4:3"),
+                  Pair(2, "16:9"),
+                  Pair(3, "1:1"),
+                  Pair(4, "3:2")
               )
 
               private val gridOptions = listOf(
@@ -518,7 +534,7 @@ jobs:
                       }
                   })
 
-                  setContentView(buildProShotV36Interface())
+                  setContentView(buildProShotV37Interface())
                   applySafeSystemBarInsets()
                   hudOverlay.setGridMode(gridMode)
                   hudOverlay.setAspectMask(aspectMode)
@@ -531,9 +547,6 @@ jobs:
                   super.onDestroy()
               }
 
-              // =====================================================================
-              // TACTILE SHUTTER EFFECT (CURTAIN BLACKOUT + MECHANICAL SHUTTER SOUND)
-              // =====================================================================
               private fun fireShutterFeedbackEffect() {
                   runOnUiThread {
                       try {
@@ -646,12 +659,14 @@ jobs:
               }
 
               // =====================================================================
-              // SNAPSEED-STYLE "TUNE IMAGE" & "LOOKS" ENGINE + FULL EXIF PRESERVATION
+              // SNAPSEED-STYLE "TUNE IMAGE", "LOOKS" & "CROP/STRAIGHTEN" ENGINE
               // =====================================================================
               private fun openSnapseedEditor() {
                   val item = galleryItems.getOrNull(galleryIndex) ?: return
                   for (i in tuneValues.indices) tuneValues[i] = 0f
                   activeLookName = "CURRENT"
+                  cropAspectChoice = 0
+                  straightenAngleDeg = 0f
 
                   backgroundHandler.post {
                       val bmp = decodeSampledBitmapFromUri(item.uri, 1280) ?: return@post
@@ -660,9 +675,12 @@ jobs:
                           editorSourceBitmap = bmp
                           editorModal.visibility = View.VISIBLE
                           editorModal.bringToFront()
-                          switchEditorSubMode(isLooks = false)
+                          switchEditorSubMode(0)
                           selectSnapseedTool(0)
                           updateLookChipsHighlight()
+                          updateCropChipsHighlight()
+                          straightenSeekBar.progress = 150
+                          straightenLabel.text = "STRAIGHTEN: 0.0°"
                           scheduleEditorRender()
                       }
                   }
@@ -677,11 +695,15 @@ jobs:
                   editorSourceBitmap = null
               }
 
-              private fun switchEditorSubMode(isLooks: Boolean) {
-                  tuneDeckContainer.visibility = if (isLooks) View.GONE else View.VISIBLE
-                  looksStripScroll.visibility = if (isLooks) View.VISIBLE else View.GONE
-                  modeTuneTab.setTextColor(if (!isLooks) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
-                  modeLooksTab.setTextColor(if (isLooks) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
+              private fun switchEditorSubMode(mode: Int) {
+                  editorSubMode = mode
+                  tuneDeckContainer.visibility = if (mode == 0) View.VISIBLE else View.GONE
+                  looksStripScroll.visibility = if (mode == 1) View.VISIBLE else View.GONE
+                  cropDeckContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
+
+                  modeTuneTab.setTextColor(if (mode == 0) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
+                  modeLooksTab.setTextColor(if (mode == 1) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
+                  modeCropTab.setTextColor(if (mode == 2) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
               }
 
               private fun applySnapseedLook(name: String, values: FloatArray) {
@@ -695,9 +717,11 @@ jobs:
               }
 
               private fun updateLookChipsHighlight() {
-                  lookChipViews.forEach { (k, v) ->
-                      styleChip(v, k == activeLookName)
-                  }
+                  lookChipViews.forEach { (k, v) -> styleChip(v, k == activeLookName) }
+              }
+
+              private fun updateCropChipsHighlight() {
+                  cropChipViews.forEach { (k, v) -> styleChip(v, k == cropAspectChoice) }
               }
 
               private fun selectSnapseedTool(idx: Int) {
@@ -707,7 +731,7 @@ jobs:
                       view.setTextColor(if (key == shortKey) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
                   }
                   val currentVal = tuneValues[editorActiveIdx]
-                  if (editorActiveIdx == 7) {
+                  if (editorActiveIdx == 7 || editorActiveIdx == 8) {
                       editorSeekBar.max = 100
                       editorSeekBar.progress = currentVal.toInt().coerceIn(0, 100)
                       editorParamLabel.text = String.format(Locale.US, "%s: %.0f", fullName.uppercase(Locale.US), currentVal)
@@ -720,13 +744,14 @@ jobs:
               }
 
               private fun setSnapseedToolValue(newVal: Float) {
-                  val clamped = if (editorActiveIdx == 7) newVal.coerceIn(0f, 100f) else newVal.coerceIn(-100f, 100f)
+                  val clamped = if (editorActiveIdx == 7 || editorActiveIdx == 8) newVal.coerceIn(0f, 100f)
+                  else newVal.coerceIn(-100f, 100f)
                   tuneValues[editorActiveIdx] = clamped
                   activeLookName = "CUSTOM"
                   updateLookChipsHighlight()
 
                   val fullName = snapseedTools[editorActiveIdx].second
-                  if (editorActiveIdx == 7) {
+                  if (editorActiveIdx == 7 || editorActiveIdx == 8) {
                       editorSeekBar.progress = clamped.toInt()
                       editorParamLabel.text = String.format(Locale.US, "%s: %.0f", fullName.uppercase(Locale.US), clamped)
                   } else {
@@ -757,7 +782,10 @@ jobs:
                   backgroundHandler.post {
                       editorRenderPending = false
                       val src = editorSourceBitmap ?: return@post
-                      val graded = applySnapseedTuneGrade(src)
+                      val cropped = applyCropAndStraighten(src)
+                      val graded = applySnapseedTuneGrade(cropped)
+                      if (cropped != src) cropped.recycle()
+
                       val hist = computeBitmapHistogram(graded)
                       runOnUiThread {
                           if (editorModal.visibility != View.VISIBLE) {
@@ -770,6 +798,62 @@ jobs:
                           editorHistView.updateRgb(hist[0], hist[1], hist[2])
                       }
                   }
+              }
+
+              private fun applyCropAndStraighten(src: Bitmap): Bitmap {
+                  if (cropAspectChoice == 0 && abs(straightenAngleDeg) < 0.05f) return src
+
+                  var working = src
+                  var shouldRecycleWorking = false
+
+                  if (abs(straightenAngleDeg) >= 0.05f) {
+                      val rad = Math.toRadians(abs(straightenAngleDeg).toDouble())
+                      val cosA = cos(rad).toFloat()
+                      val sinA = sin(rad).toFloat()
+                      val w = src.width.toFloat()
+                      val h = src.height.toFloat()
+                      // Auto-zoom slightly to eliminate black rotation corners
+                      val zoomFix = max((w * cosA + h * sinA) / w, (w * sinA + h * cosA) / h)
+
+                      val m = Matrix().apply {
+                          postTranslate(-w / 2f, -h / 2f)
+                          postRotate(straightenAngleDeg)
+                          postScale(zoomFix, zoomFix)
+                          postTranslate(w / 2f, h / 2f)
+                      }
+                      val rotBmp = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+                      val canvas = Canvas(rotBmp)
+                      canvas.drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+                      working = rotBmp
+                      shouldRecycleWorking = true
+                  }
+
+                  if (cropAspectChoice == 0) return working
+
+                  val isLandscape = working.width >= working.height
+                  val targetRatio = when (cropAspectChoice) {
+                      1 -> if (isLandscape) 4f / 3f else 3f / 4f
+                      2 -> if (isLandscape) 16f / 9f else 9f / 16f
+                      3 -> 1f
+                      4 -> if (isLandscape) 3f / 2f else 2f / 3f
+                      else -> working.width.toFloat() / working.height
+                  }
+
+                  val currentRatio = working.width.toFloat() / working.height
+                  val cropW: Int
+                  val cropH: Int
+                  if (currentRatio > targetRatio) {
+                      cropH = working.height
+                      cropW = (cropH * targetRatio).toInt().coerceAtMost(working.width)
+                  } else {
+                      cropW = working.width
+                      cropH = (cropW / targetRatio).toInt().coerceAtMost(working.height)
+                  }
+                  val left = (working.width - cropW) / 2
+                  val top = (working.height - cropH) / 2
+                  val cropped = Bitmap.createBitmap(working, left, top, cropW, cropH)
+                  if (shouldRecycleWorking && cropped != working) working.recycle()
+                  return cropped
               }
 
               private fun applySnapseedTuneGrade(src: Bitmap): Bitmap {
@@ -786,6 +870,7 @@ jobs:
                   val sha = tuneValues[5] / 100f
                   val wrm = tuneValues[6] / 100f
                   val vig = (tuneValues[7] / 100f) * 0.72f
+                  val spot = (tuneValues[8] / 100f) * 0.48f
 
                   val expMult = 2.0f.pow(bri * 1.15f)
                   val contrastFactor = (1f + con * 0.55f + amb * 0.18f).coerceIn(0.35f, 1.85f)
@@ -842,13 +927,15 @@ jobs:
                           g = l + (g - l) * satMult
                           b = l + (b - l) * satMult
 
-                          if (vig > 0.005f) {
+                          if (vig > 0.005f || spot > 0.005f) {
                               val dx = x - cx
                               val normDist = (dx * dx + dySq) / maxDistSq
-                              val vigFactor = (1f - vig * normDist * normDist).coerceIn(0.15f, 1f)
-                              r *= vigFactor
-                              g *= vigFactor
-                              b *= vigFactor
+                              val vigFactor = if (vig > 0.005f) (1f - vig * normDist * normDist) else 1f
+                              val spotBoost = if (spot > 0.005f) (1f + spot * (1f - normDist).pow(2f) - spot * 0.35f * normDist) else 1f
+                              val combined = (vigFactor * spotBoost).coerceIn(0.15f, 1.55f)
+                              r *= combined
+                              g *= combined
+                              b *= combined
                           }
 
                           val rOut = (r * 255f).toInt().coerceIn(0, 255)
@@ -867,8 +954,10 @@ jobs:
 
                   backgroundHandler.post {
                       val fullSrc = decodeSampledBitmapFromUri(item.uri, 4000) ?: return@post
-                      val fullGraded = applySnapseedTuneGrade(fullSrc)
-                      fullSrc.recycle()
+                      val fullCropped = applyCropAndStraighten(fullSrc)
+                      if (fullCropped != fullSrc) fullSrc.recycle()
+                      val fullGraded = applySnapseedTuneGrade(fullCropped)
+                      fullCropped.recycle()
 
                       val tempFile = File(cacheDir, "snapseed_style_export.jpg")
                       FileOutputStream(tempFile).use { out ->
@@ -968,7 +1057,7 @@ jobs:
               }
 
               // =====================================================================
-              // LIVE AUTO-ORIENTING SPIRIT LEVEL (PORTRAIT & LANDSCAPE)
+              // LIVE AUTO-ORIENTING SPIRIT LEVEL + ROTATING CAMERA UI + EXIF ANGLE
               // =====================================================================
               override fun onSensorChanged(event: SensorEvent?) {
                   val type = event?.sensor?.type ?: return
@@ -987,6 +1076,14 @@ jobs:
                       rawAngle > 45f && rawAngle <= 135f -> 90f
                       rawAngle < -45f && rawAngle >= -135f -> -90f
                       else -> if (rawAngle > 0) 180f else -180f
+                  }
+
+                  val newOrientationInt = snappedBase.toInt()
+                  if (newOrientationInt != currentDeviceOrientationDeg) {
+                      currentDeviceOrientationDeg = newOrientationInt
+                      rotatableUiViews.forEach { view ->
+                          view.animate().rotation(snappedBase).setDuration(180).start()
+                      }
                   }
 
                   var horizonTilt = rawAngle - snappedBase
@@ -1392,9 +1489,6 @@ jobs:
                   startActivity(Intent.createChooser(shareIntent, "Share Photograph"))
               }
 
-              // =====================================================================
-              // DIRECT COMPOSITION GRID PICKER
-              // =====================================================================
               private fun showGridPickerDialog() {
                   val labels = gridOptions.map { it.second }.toTypedArray()
                   AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -1412,7 +1506,7 @@ jobs:
               }
 
               private fun startBackgroundThread() {
-                  backgroundThread = HandlerThread("ProCamV36Bg").also { it.start() }
+                  backgroundThread = HandlerThread("ProCamV37Bg").also { it.start() }
                   backgroundHandler = Handler(backgroundThread.looper)
               }
 
@@ -1992,7 +2086,18 @@ jobs:
                   }
               }
 
-              private fun getJpegOrientation(): Int = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+              // =====================================================================
+              // DYNAMIC SENSOR + DEVICE ORIENTATION (FIXES SIDEWAYS LANDSCAPE SHOTS)
+              // =====================================================================
+              private fun getJpegOrientation(): Int {
+                  val sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                  val deviceDeg = ((currentDeviceOrientationDeg % 360) + 360) % 360
+                  return if (useFrontCamera) {
+                      (sensorOrientation + deviceDeg) % 360
+                  } else {
+                      (sensorOrientation - deviceDeg + 360) % 360
+                  }
+              }
 
               private fun getExifOrientation(): Int = when (getJpegOrientation()) {
                   90 -> ExifInterface.ORIENTATION_ROTATE_90
@@ -2060,9 +2165,9 @@ jobs:
               }
 
               // =====================================================================
-              // PROSHOT V3.6 UI + SHUTTER CURTAIN OVERLAY + GALLERY + SNAPSEED EDITOR
+              // PROSHOT V3.7 UI + ROTATING BUTTONS + GALLERY + SNAPSEED CROP/TUNE
               // =====================================================================
-              private fun buildProShotV36Interface(): View {
+              private fun buildProShotV37Interface(): View {
                   val outerFrame = FrameLayout(this).apply {
                       setBackgroundColor(Color.parseColor("#0B0A09"))
                   }
@@ -2113,6 +2218,7 @@ jobs:
 
                   listOf(rawBtn, aspectBtn, modeChipBtn, torchBtn, gridBtn).forEachIndexed { i, b ->
                       b.gravity = Gravity.CENTER
+                      rotatableUiViews.add(b)
                       row1.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                           if (i > 0) leftMargin = 8
                       })
@@ -2148,6 +2254,7 @@ jobs:
 
                   listOf(peakBtn, zebraBtn, timerBtn, c1Btn, c2Btn).forEachIndexed { i, b ->
                       b.gravity = Gravity.CENTER
+                      rotatableUiViews.add(b)
                       row2.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                           if (i > 0) leftMargin = 8
                       })
@@ -2181,7 +2288,6 @@ jobs:
                       layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
                   }
 
-                  // Camera Shutter Curtain Blackout Effect Layer
                   shutterCurtainView = View(this).apply {
                       visibility = View.GONE
                       alpha = 0f
@@ -2283,6 +2389,7 @@ jobs:
                           Gravity.CENTER
                       )
                   }
+                  rotatableUiViews.add(countdownText)
 
                   viewfinderContainer.setOnTouchListener { _, event ->
                       scaleDetector.onTouchEvent(event)
@@ -2391,7 +2498,10 @@ jobs:
                   tabFocus = makeParamTab("MF") { selectTab("FOCUS") }
                   tabWb = makeParamTab("WB") { selectTab("WB") }
 
-                  listOf(tabEv, tabShutter, tabIso, tabFocus, tabWb).forEach { paramTabs.addView(it) }
+                  listOf(tabEv, tabShutter, tabIso, tabFocus, tabWb).forEach {
+                      rotatableUiViews.add(it)
+                      paramTabs.addView(it)
+                  }
                   bottomDeck.addView(paramTabs)
 
                   val actionRow = LinearLayout(this).apply {
@@ -2415,6 +2525,7 @@ jobs:
                       clipToOutline = true
                       setOnClickListener { openInAppGallery() }
                   }
+                  rotatableUiViews.add(thumbPreview)
                   thumbSlot.addView(thumbPreview)
 
                   val shutterSlot = FrameLayout(this).apply {
@@ -2464,6 +2575,7 @@ jobs:
                           openCamera()
                       }
                   }
+                  rotatableUiViews.add(flipCamBtn)
                   flipSlot.addView(flipCamBtn)
 
                   actionRow.addView(thumbSlot)
@@ -2644,7 +2756,7 @@ jobs:
                   outerFrame.addView(galleryModal)
 
                   // =================================================================
-                  // SNAPSEED-STYLE GESTURE DARKROOM ("TUNE IMAGE" & "LOOKS") MODAL
+                  // SNAPSEED-STYLE GESTURE DARKROOM ("TUNE IMAGE", "LOOKS", "CROP")
                   // =================================================================
                   editorModal = FrameLayout(this).apply {
                       visibility = View.GONE
@@ -2693,7 +2805,12 @@ jobs:
                   }
 
                   val resetEditBtn = makeChip("RESET", false) {
-                      applySnapseedLook("CURRENT", floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
+                      cropAspectChoice = 0
+                      straightenAngleDeg = 0f
+                      straightenSeekBar.progress = 150
+                      straightenLabel.text = "STRAIGHTEN: 0.0°"
+                      updateCropChipsHighlight()
+                      applySnapseedLook("CURRENT", floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
                   }
 
                   val saveEditBtn = makeChip("EXPORT ✓", true) { saveSnapseedCopyWithExif() }
@@ -2762,6 +2879,7 @@ jobs:
                   }
 
                   editorCenter.setOnTouchListener { _, ev ->
+                      if (editorSubMode != 0) return@setOnTouchListener true
                       when (ev.actionMasked) {
                           MotionEvent.ACTION_DOWN -> {
                               gestureStartX = ev.x
@@ -2820,7 +2938,7 @@ jobs:
                       gravity = Gravity.CENTER
                       layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                       setPadding(0, 8, 0, 8)
-                      setOnClickListener { switchEditorSubMode(isLooks = false) }
+                      setOnClickListener { switchEditorSubMode(0) }
                   }
                   modeLooksTab = TextView(this).apply {
                       text = "LOOKS"
@@ -2829,10 +2947,20 @@ jobs:
                       gravity = Gravity.CENTER
                       layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                       setPadding(0, 8, 0, 8)
-                      setOnClickListener { switchEditorSubMode(isLooks = true) }
+                      setOnClickListener { switchEditorSubMode(1) }
+                  }
+                  modeCropTab = TextView(this).apply {
+                      text = "CROP / LEVEL"
+                      textSize = 11f
+                      typeface = Typeface.MONOSPACE
+                      gravity = Gravity.CENTER
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                      setPadding(0, 8, 0, 8)
+                      setOnClickListener { switchEditorSubMode(2) }
                   }
                   subModeRow.addView(modeTuneTab)
                   subModeRow.addView(modeLooksTab)
+                  subModeRow.addView(modeCropTab)
                   editorBottomDeck.addView(subModeRow)
 
                   tuneDeckContainer = LinearLayout(this).apply {
@@ -2854,7 +2982,7 @@ jobs:
                       setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                           override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                               if (fromUser) {
-                                  val v = if (editorActiveIdx == 7) p.toFloat() else (p - 100f)
+                                  val v = if (editorActiveIdx == 7 || editorActiveIdx == 8) p.toFloat() else (p - 100f)
                                   setSnapseedToolValue(v)
                               }
                           }
@@ -2876,7 +3004,7 @@ jobs:
                           textSize = 12f
                           typeface = Typeface.MONOSPACE
                           gravity = Gravity.CENTER
-                          setPadding(24, 12, 24, 12)
+                          setPadding(22, 12, 22, 12)
                           setOnClickListener { selectSnapseedTool(idx) }
                       }
                       editorTabViews[key] = t
@@ -2909,6 +3037,61 @@ jobs:
                   }
                   looksStripScroll.addView(looksRow)
                   editorBottomDeck.addView(looksStripScroll)
+
+                  cropDeckContainer = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      visibility = View.GONE
+                  }
+
+                  straightenLabel = TextView(this).apply {
+                      text = "STRAIGHTEN: 0.0°"
+                      setTextColor(Color.parseColor("#F5F3EF"))
+                      textSize = 12f
+                      typeface = Typeface.MONOSPACE
+                      gravity = Gravity.CENTER
+                      setPadding(0, 4, 0, 6)
+                  }
+                  cropDeckContainer.addView(straightenLabel)
+
+                  straightenSeekBar = SeekBar(this).apply {
+                      max = 300
+                      progress = 150
+                      setPadding(8, 10, 8, 16)
+                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                              if (fromUser) {
+                                  straightenAngleDeg = (p - 150) / 10f
+                                  straightenLabel.text = String.format(Locale.US, "STRAIGHTEN: %+.1f°", straightenAngleDeg)
+                                  scheduleEditorRender()
+                              }
+                          }
+                          override fun onStartTrackingTouch(sb: SeekBar?) {}
+                          override fun onStopTrackingTouch(sb: SeekBar?) {}
+                      })
+                  }
+                  cropDeckContainer.addView(straightenSeekBar)
+
+                  val cropRatioRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER
+                      setPadding(0, 4, 0, 12)
+                  }
+                  cropRatios.forEach { (ratioId, label) ->
+                      val chip = makeChip(label, ratioId == 0) {
+                          cropAspectChoice = ratioId
+                          updateCropChipsHighlight()
+                          scheduleEditorRender()
+                      }.apply {
+                          gravity = Gravity.CENTER
+                          layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                              if (ratioId > 0) leftMargin = 8
+                          }
+                      }
+                      cropChipViews[ratioId] = chip
+                      cropRatioRow.addView(chip)
+                  }
+                  cropDeckContainer.addView(cropRatioRow)
+                  editorBottomDeck.addView(cropDeckContainer)
 
                   editorLayout.addView(editorBottomDeck)
                   editorModal.addView(editorLayout)
@@ -3057,9 +3240,6 @@ jobs:
                   setOnClickListener { onClick() }
               }
 
-              // =====================================================================
-              // ZOOMABLE & SWIPEABLE GALLERY IMAGE VIEW (DOUBLE-TAP 2.5x + PINCH)
-              // =====================================================================
               private class ZoomablePhotoView(
                   context: Context,
                   private val onSwipeStep: (Int) -> Unit
@@ -3151,9 +3331,6 @@ jobs:
                   }
               }
 
-              // =====================================================================
-              // CUSTOM PRO GRAPHICS: RGB HISTOGRAM, PEAKING + ZEBRAS, LOUPE & GRIDS
-              // =====================================================================
               private class RgbHistogramView(context: Context) : View(context) {
                   private var rBins = FloatArray(64)
                   private var gBins = FloatArray(64)
