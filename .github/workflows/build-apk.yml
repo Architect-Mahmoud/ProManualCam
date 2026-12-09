@@ -68,8 +68,8 @@ jobs:
                   applicationId = "com.mahmoud.promanualcam"
                   minSdk = 29
                   targetSdk = 35
-                  versionCode = 10
-                  versionName = "3.7"
+                  versionCode = 11
+                  versionName = "3.8"
               }
               buildTypes {
                   release {
@@ -167,7 +167,7 @@ jobs:
           </manifest>
           EOF
 
-      - name: Write MainActivity.kt (v3.7 Landscape EXIF Fix + Rotating UI + Crop/Straighten)
+      - name: Write MainActivity.kt (v3.8 Strict Darkroom Isolation + Live Crop Grid)
         run: |
           cat << 'EOF' > app/src/main/java/com/mahmoud/promanualcam/MainActivity.kt
           package com.mahmoud.promanualcam
@@ -261,11 +261,12 @@ jobs:
               private lateinit var galleryRgbHist: RgbHistogramView
               private lateinit var galleryInfoBtn: TextView
 
-              // Snapseed-Style Darkroom Editor Modal Views (Tune, Looks, Crop/Straighten)
+              // Snapseed-Style Darkroom Editor Modal Views (Tune, Looks, Crop)
               private lateinit var editorModal: FrameLayout
               private lateinit var editorTopBar: LinearLayout
               private lateinit var editorBottomDeck: LinearLayout
               private lateinit var editorPreviewView: ImageView
+              private lateinit var editorCropGridOverlay: CropLevelGridView
               private lateinit var editorHistView: RgbHistogramView
               private lateinit var snapseedToolPill: TextView
               private lateinit var snapseedGestureHint: TextView
@@ -347,7 +348,7 @@ jobs:
               private var manualKelvin: Int = 5500
               private var zoomLevel: Float = 1.0f
 
-              // Device Physical Orientation (0 = Portrait, 90 = Landscape Left, -90 = Landscape Right, 180 = Upside Down)
+              // Device Physical Orientation
               @Volatile private var currentDeviceOrientationDeg: Int = 0
 
               // Pro Shooting Modes
@@ -413,11 +414,11 @@ jobs:
               private var editorSourceBitmap: Bitmap? = null
               private var editorEditedBitmap: Bitmap? = null
               private var editorActiveIdx = 0
-              private var editorSubMode = 0 // 0 = Tune Image, 1 = Looks, 2 = Crop & Straighten
+              private var editorSubMode = 0 // 0 = TUNE, 1 = LOOKS, 2 = CROP
               private var activeLookName = "CURRENT"
-              private val tuneValues = FloatArray(9) // 8 Snapseed Tune sliders + 9th Radial Spotlight
+              private val tuneValues = FloatArray(9)
               private var cropAspectChoice = 0 // 0=ORIG, 1=4:3, 2=16:9, 3=1:1, 4=3:2
-              private var straightenAngleDeg = 0f // -15.0 to +15.0
+              private var straightenAngleDeg = 0f
               @Volatile private var editorRenderPending = false
 
               private var gestureStartX = 0f
@@ -534,7 +535,7 @@ jobs:
                       }
                   })
 
-                  setContentView(buildProShotV37Interface())
+                  setContentView(buildProShotV38Interface())
                   applySafeSystemBarInsets()
                   hudOverlay.setGridMode(gridMode)
                   hudOverlay.setAspectMask(aspectMode)
@@ -659,7 +660,7 @@ jobs:
               }
 
               // =====================================================================
-              // SNAPSEED-STYLE "TUNE IMAGE", "LOOKS" & "CROP/STRAIGHTEN" ENGINE
+              // SNAPSEED-STYLE "TUNE", "LOOKS" & "CROP" ENGINE (STRICT ISOLATION)
               // =====================================================================
               private fun openSnapseedEditor() {
                   val item = galleryItems.getOrNull(galleryIndex) ?: return
@@ -697,13 +698,22 @@ jobs:
 
               private fun switchEditorSubMode(mode: Int) {
                   editorSubMode = mode
+                  gestureAxisLocked = 0
+
                   tuneDeckContainer.visibility = if (mode == 0) View.VISIBLE else View.GONE
                   looksStripScroll.visibility = if (mode == 1) View.VISIBLE else View.GONE
                   cropDeckContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
 
-                  modeTuneTab.setTextColor(if (mode == 0) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
-                  modeLooksTab.setTextColor(if (mode == 1) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
-                  modeCropTab.setTextColor(if (mode == 2) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
+                  // Only show Tune gesture pill & swipe hint when TUNE mode (0) is active!
+                  snapseedToolPill.visibility = if (mode == 0) View.VISIBLE else View.GONE
+                  snapseedGestureHint.visibility = if (mode == 0) View.VISIBLE else View.GONE
+
+                  // Show horizon-leveling grid overlay when CROP mode (2) is active!
+                  editorCropGridOverlay.visibility = if (mode == 2) View.VISIBLE else View.GONE
+
+                  styleChip(modeTuneTab, mode == 0)
+                  styleChip(modeLooksTab, mode == 1)
+                  styleChip(modeCropTab, mode == 2)
               }
 
               private fun applySnapseedLook(name: String, values: FloatArray) {
@@ -744,6 +754,7 @@ jobs:
               }
 
               private fun setSnapseedToolValue(newVal: Float) {
+                  if (editorSubMode != 0) return
                   val clamped = if (editorActiveIdx == 7 || editorActiveIdx == 8) newVal.coerceIn(0f, 100f)
                   else newVal.coerceIn(-100f, 100f)
                   tuneValues[editorActiveIdx] = clamped
@@ -812,7 +823,6 @@ jobs:
                       val sinA = sin(rad).toFloat()
                       val w = src.width.toFloat()
                       val h = src.height.toFloat()
-                      // Auto-zoom slightly to eliminate black rotation corners
                       val zoomFix = max((w * cosA + h * sinA) / w, (w * sinA + h * cosA) / h)
 
                       val m = Matrix().apply {
@@ -1506,7 +1516,7 @@ jobs:
               }
 
               private fun startBackgroundThread() {
-                  backgroundThread = HandlerThread("ProCamV37Bg").also { it.start() }
+                  backgroundThread = HandlerThread("ProCamV38Bg").also { it.start() }
                   backgroundHandler = Handler(backgroundThread.looper)
               }
 
@@ -2086,9 +2096,6 @@ jobs:
                   }
               }
 
-              // =====================================================================
-              // DYNAMIC SENSOR + DEVICE ORIENTATION (FIXES SIDEWAYS LANDSCAPE SHOTS)
-              // =====================================================================
               private fun getJpegOrientation(): Int {
                   val sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
                   val deviceDeg = ((currentDeviceOrientationDeg % 360) + 360) % 360
@@ -2165,9 +2172,9 @@ jobs:
               }
 
               // =====================================================================
-              // PROSHOT V3.7 UI + ROTATING BUTTONS + GALLERY + SNAPSEED CROP/TUNE
+              // PROSHOT V3.8 UI + ISOLATED DARKROOM MODES (TUNE / LOOKS / CROP)
               // =====================================================================
-              private fun buildProShotV37Interface(): View {
+              private fun buildProShotV38Interface(): View {
                   val outerFrame = FrameLayout(this).apply {
                       setBackgroundColor(Color.parseColor("#0B0A09"))
                   }
@@ -2604,7 +2611,7 @@ jobs:
                   val galleryLayout = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       isClickable = true
-                      layoutParams = LinearLayout.LayoutParams(
+                      layoutParams = FrameLayout.LayoutParams(
                           FrameLayout.LayoutParams.MATCH_PARENT,
                           FrameLayout.LayoutParams.MATCH_PARENT
                       )
@@ -2756,7 +2763,7 @@ jobs:
                   outerFrame.addView(galleryModal)
 
                   // =================================================================
-                  // SNAPSEED-STYLE GESTURE DARKROOM ("TUNE IMAGE", "LOOKS", "CROP")
+                  // SNAPSEED-STYLE GESTURE DARKROOM ("TUNE", "LOOKS", "CROP")
                   // =================================================================
                   editorModal = FrameLayout(this).apply {
                       visibility = View.GONE
@@ -2773,7 +2780,7 @@ jobs:
                   val editorLayout = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       isClickable = true
-                      layoutParams = LinearLayout.LayoutParams(
+                      layoutParams = FrameLayout.LayoutParams(
                           FrameLayout.LayoutParams.MATCH_PARENT,
                           FrameLayout.LayoutParams.MATCH_PARENT
                       )
@@ -2836,6 +2843,14 @@ jobs:
                       )
                   }
 
+                  editorCropGridOverlay = CropLevelGridView(this).apply {
+                      visibility = View.GONE
+                      layoutParams = FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.MATCH_PARENT
+                      )
+                  }
+
                   snapseedToolPill = TextView(this).apply {
                       text = "↕ Brightness   +0"
                       textSize = 12f
@@ -2879,6 +2894,7 @@ jobs:
                   }
 
                   editorCenter.setOnTouchListener { _, ev ->
+                      // Strictly ignore Tune swipe gestures when in LOOKS (1) or CROP (2) mode!
                       if (editorSubMode != 0) return@setOnTouchListener true
                       when (ev.actionMasked) {
                           MotionEvent.ACTION_DOWN -> {
@@ -2915,6 +2931,7 @@ jobs:
                   }
 
                   editorCenter.addView(editorPreviewView)
+                  editorCenter.addView(editorCropGridOverlay)
                   editorCenter.addView(snapseedToolPill)
                   editorCenter.addView(editorHistView)
                   editorCenter.addView(snapseedGestureHint)
@@ -2926,41 +2943,21 @@ jobs:
                       setBackgroundColor(Color.parseColor("#121110"))
                   }
 
+                  // Compact, guaranteed-visible pill selector for TUNE | LOOKS | CROP
                   val subModeRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER
-                      setPadding(0, 2, 0, 10)
+                      setPadding(0, 4, 0, 12)
                   }
-                  modeTuneTab = TextView(this).apply {
-                      text = "TUNE IMAGE"
-                      textSize = 11f
-                      typeface = Typeface.MONOSPACE
-                      gravity = Gravity.CENTER
-                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                      setPadding(0, 8, 0, 8)
-                      setOnClickListener { switchEditorSubMode(0) }
+                  modeTuneTab = makeChip("TUNE", true) { switchEditorSubMode(0) }.apply { gravity = Gravity.CENTER }
+                  modeLooksTab = makeChip("LOOKS", false) { switchEditorSubMode(1) }.apply { gravity = Gravity.CENTER }
+                  modeCropTab = makeChip("CROP", false) { switchEditorSubMode(2) }.apply { gravity = Gravity.CENTER }
+
+                  listOf(modeTuneTab, modeLooksTab, modeCropTab).forEachIndexed { idx, tab ->
+                      subModeRow.addView(tab, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                          if (idx > 0) leftMargin = 10
+                      })
                   }
-                  modeLooksTab = TextView(this).apply {
-                      text = "LOOKS"
-                      textSize = 11f
-                      typeface = Typeface.MONOSPACE
-                      gravity = Gravity.CENTER
-                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                      setPadding(0, 8, 0, 8)
-                      setOnClickListener { switchEditorSubMode(1) }
-                  }
-                  modeCropTab = TextView(this).apply {
-                      text = "CROP / LEVEL"
-                      textSize = 11f
-                      typeface = Typeface.MONOSPACE
-                      gravity = Gravity.CENTER
-                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                      setPadding(0, 8, 0, 8)
-                      setOnClickListener { switchEditorSubMode(2) }
-                  }
-                  subModeRow.addView(modeTuneTab)
-                  subModeRow.addView(modeLooksTab)
-                  subModeRow.addView(modeCropTab)
                   editorBottomDeck.addView(subModeRow)
 
                   tuneDeckContainer = LinearLayout(this).apply {
@@ -3238,6 +3235,29 @@ jobs:
                   layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                   setPadding(0, 10, 0, 10)
                   setOnClickListener { onClick() }
+              }
+
+              private class CropLevelGridView(context: Context) : View(context) {
+                  private val linePaint = Paint().apply {
+                      color = Color.argb(125, 224, 159, 90)
+                      strokeWidth = 2f
+                  }
+                  private val subPaint = Paint().apply {
+                      color = Color.argb(65, 255, 255, 255)
+                      strokeWidth = 1.5f
+                  }
+                  override fun onDraw(canvas: Canvas) {
+                      super.onDraw(canvas)
+                      val w = width.toFloat()
+                      val h = height.toFloat()
+                      // Rule-of-thirds + center horizon cross for easy straightening
+                      canvas.drawLine(w / 3f, 0f, w / 3f, h, subPaint)
+                      canvas.drawLine(2f * w / 3f, 0f, 2f * w / 3f, h, subPaint)
+                      canvas.drawLine(0f, h / 3f, w, h / 3f, subPaint)
+                      canvas.drawLine(0f, 2f * h / 3f, w, 2f * h / 3f, subPaint)
+                      canvas.drawLine(0f, h / 2f, w, h / 2f, linePaint)
+                      canvas.drawLine(w / 2f, 0f, w / 2f, h, linePaint)
+                  }
               }
 
               private class ZoomablePhotoView(
