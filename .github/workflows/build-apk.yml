@@ -13,9 +13,17 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Generate Android Project Files
+      - name: Generate Android Project, Custom Name & Launcher Icon
         run: |
+          # =====================================================================
+          # CHANGE YOUR APP NAME HERE ANYTIME:
+          APP_NAME="ProManualCam"
+          # =====================================================================
+
           mkdir -p app/src/main/java/com/mahmoud/promanualcam
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+          mkdir -p app/src/main/res/mipmap-xxxhdpi
 
           cat << 'EOF' > gradle.properties
           android.useAndroidX=true
@@ -60,8 +68,8 @@ jobs:
                   applicationId = "com.mahmoud.promanualcam"
                   minSdk = 29
                   targetSdk = 35
-                  versionCode = 8
-                  versionName = "3.5"
+                  versionCode = 9
+                  versionName = "3.6"
               }
               buildTypes {
                   release {
@@ -83,7 +91,60 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          # Generate Custom Camera Lens Adaptive Icon (or use app_icon.png if uploaded to repo root)
+          if [ -f "app_icon.png" ]; then
+            cp app_icon.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+            cp app_icon.png app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
+          else
+            cat << 'EOF' > app/src/main/res/drawable/ic_launcher_bg.xml
+            <?xml version="1.0" encoding="utf-8"?>
+            <vector xmlns:android="http://schemas.android.com/apk/res/android"
+                android:width="108dp"
+                android:height="108dp"
+                android:viewportWidth="108"
+                android:viewportHeight="108">
+                <path android:fillColor="#141312" android:pathData="M0,0h108v108h-108z"/>
+                <path android:strokeColor="#2A2724" android:strokeWidth="1.5" android:fillColor="#00000000"
+                      android:pathData="M54,10 A44,44 0 1,1 53.99,10 Z"/>
+            </vector>
+          EOF
+
+            cat << 'EOF' > app/src/main/res/drawable/ic_launcher_fg.xml
+            <?xml version="1.0" encoding="utf-8"?>
+            <vector xmlns:android="http://schemas.android.com/apk/res/android"
+                android:width="108dp"
+                android:height="108dp"
+                android:viewportWidth="108"
+                android:viewportHeight="108">
+                <!-- Outer Lens Barrel Ring -->
+                <path android:strokeColor="#E09F5A" android:strokeWidth="3.2" android:fillColor="#1C1A18"
+                      android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z"/>
+                <!-- Inner Glass Ring -->
+                <path android:strokeColor="#F5F3EF" android:strokeWidth="1.4" android:fillColor="#0E0D0C"
+                      android:pathData="M54,32 A22,22 0 1,1 53.99,32 Z"/>
+                <!-- Aperture Blades -->
+                <path android:strokeColor="#E09F5A" android:strokeWidth="1.6"
+                      android:pathData="M54,32 L64,48 M73,43 L58,54 M73,65 L54,60 M54,76 L44,60 M35,65 L50,54 M35,43 L54,48"/>
+                <!-- Center Glass Reflection -->
+                <path android:fillColor="#E09F5A"
+                      android:pathData="M54,47 A7,7 0 1,1 53.99,47 Z"/>
+                <path android:fillColor="#FFFFFF"
+                      android:pathData="M50,43 A2.2,2.2 0 1,1 49.99,43 Z"/>
+            </vector>
+          EOF
+
+            cat << 'EOF' > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+            <?xml version="1.0" encoding="utf-8"?>
+            <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+                <background android:drawable="@drawable/ic_launcher_bg"/>
+                <foreground android:drawable="@drawable/ic_launcher_fg"/>
+            </adaptive-icon>
+          EOF
+
+            cp app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+          fi
+
+          cat << EOF > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.CAMERA" />
@@ -93,7 +154,9 @@ jobs:
               <uses-feature android:name="android.hardware.camera.raw" android:required="false" />
               <application
                   android:allowBackup="true"
-                  android:label="ProManualCam"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:label="${APP_NAME}"
                   android:supportsRtl="true"
                   android:theme="@style/Theme.AppCompat.NoActionBar">
                   <activity
@@ -109,7 +172,7 @@ jobs:
           </manifest>
           EOF
 
-      - name: Write MainActivity.kt (v3.5 Snapseed-Style Gesture Darkroom + EXIF Copy)
+      - name: Write MainActivity.kt (v3.6 Shutter Effect + Snapseed Darkroom)
         run: |
           cat << 'EOF' > app/src/main/java/com/mahmoud/promanualcam/MainActivity.kt
           package com.mahmoud.promanualcam
@@ -132,6 +195,7 @@ jobs:
           import android.hardware.camera2.params.RggbChannelVector
           import android.media.Image
           import android.media.ImageReader
+          import android.media.MediaActionSound
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
@@ -161,6 +225,7 @@ jobs:
               private lateinit var cameraManager: CameraManager
               private lateinit var sensorManager: SensorManager
               private var levelSensor: Sensor? = null
+              private var shutterSound: MediaActionSound? = null
 
               private var cameraDevice: CameraDevice? = null
               private var captureSession: CameraCaptureSession? = null
@@ -175,6 +240,7 @@ jobs:
               private lateinit var viewfinderContainer: FrameLayout
               private lateinit var textureView: TextureView
               private lateinit var doubleExpGhostView: ImageView
+              private lateinit var shutterCurtainView: View
               private lateinit var peakingOverlay: FocusPeakingZebraOverlayView
               private lateinit var hudOverlay: ProHudOverlayView
               private lateinit var rgbHistogramView: RgbHistogramView
@@ -344,13 +410,13 @@ jobs:
               private var editorEditedBitmap: Bitmap? = null
               private var editorActiveIdx = 0
               private var activeLookName = "CURRENT"
-              private val tuneValues = FloatArray(8) // Brightness, Contrast, Saturation, Ambiance, Highlights, Shadows, Warmth, Vignette
+              private val tuneValues = FloatArray(8)
               @Volatile private var editorRenderPending = false
 
               private var gestureStartX = 0f
               private var gestureStartY = 0f
               private var gestureStartVal = 0f
-              private var gestureAxisLocked = 0 // 0=none, 1=horizontal(value), 2=vertical(tool)
+              private var gestureAxisLocked = 0
               private var gestureLastStepY = 0f
 
               private val snapseedTools = listOf(
@@ -364,7 +430,6 @@ jobs:
                   Pair("VIG", "Vignette")
               )
 
-              // Snapseed Looks Presets: [BRI, CON, SAT, AMB, HIG, SHA, WRM, VIG]
               private val snapseedLooks = listOf(
                   Pair("CURRENT", floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
                   Pair("SMOOTH", floatArrayOf(8f, -12f, -8f, 18f, -20f, 22f, 6f, 10f)),
@@ -438,6 +503,10 @@ jobs:
                   levelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
                       ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
+                  shutterSound = MediaActionSound().apply {
+                      load(MediaActionSound.SHUTTER_CLICK)
+                  }
+
                   restoreUserPreferences()
 
                   scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -449,11 +518,43 @@ jobs:
                       }
                   })
 
-                  setContentView(buildProShotV35Interface())
+                  setContentView(buildProShotV36Interface())
                   applySafeSystemBarInsets()
                   hudOverlay.setGridMode(gridMode)
                   hudOverlay.setAspectMask(aspectMode)
                   selectTab("SHUTTER")
+              }
+
+              override fun onDestroy() {
+                  shutterSound?.release()
+                  shutterSound = null
+                  super.onDestroy()
+              }
+
+              // =====================================================================
+              // TACTILE SHUTTER EFFECT (CURTAIN BLACKOUT + MECHANICAL SHUTTER SOUND)
+              // =====================================================================
+              private fun fireShutterFeedbackEffect() {
+                  runOnUiThread {
+                      try {
+                          shutterSound?.play(MediaActionSound.SHUTTER_CLICK)
+                      } catch (_: Exception) {}
+
+                      shutterInner.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                      shutterInner.animate().cancel()
+                      shutterInner.animate().scaleX(0.80f).scaleY(0.80f).setDuration(75).withEndAction {
+                          shutterInner.animate().scaleX(1f).scaleY(1f).setDuration(110).start()
+                      }.start()
+
+                      shutterCurtainView.animate().cancel()
+                      shutterCurtainView.alpha = 0.92f
+                      shutterCurtainView.visibility = View.VISIBLE
+                      shutterCurtainView.animate()
+                          .alpha(0f)
+                          .setDuration(165)
+                          .withEndAction { shutterCurtainView.visibility = View.GONE }
+                          .start()
+                  }
               }
 
               private fun restoreUserPreferences() {
@@ -677,15 +778,14 @@ jobs:
                   val pixels = IntArray(w * h)
                   src.getPixels(pixels, 0, w, 0, 0, w, h)
 
-                  // Snapseed Tune Image parameters (-100 to +100)
-                  val bri = tuneValues[0] / 100f          // Brightness
-                  val con = tuneValues[1] / 100f          // Contrast
-                  val sat = tuneValues[2] / 100f          // Saturation
-                  val amb = tuneValues[3] / 100f          // Ambiance (local S-curve + micro-saturation)
-                  val hig = tuneValues[4] / 100f          // Highlights
-                  val sha = tuneValues[5] / 100f          // Shadows
-                  val wrm = tuneValues[6] / 100f          // Warmth
-                  val vig = (tuneValues[7] / 100f) * 0.72f // Vignette
+                  val bri = tuneValues[0] / 100f
+                  val con = tuneValues[1] / 100f
+                  val sat = tuneValues[2] / 100f
+                  val amb = tuneValues[3] / 100f
+                  val hig = tuneValues[4] / 100f
+                  val sha = tuneValues[5] / 100f
+                  val wrm = tuneValues[6] / 100f
+                  val vig = (tuneValues[7] / 100f) * 0.72f
 
                   val expMult = 2.0f.pow(bri * 1.15f)
                   val contrastFactor = (1f + con * 0.55f + amb * 0.18f).coerceIn(0.35f, 1.85f)
@@ -697,11 +797,9 @@ jobs:
                       var v = (i / 255f) * expMult
                       v = v.coerceIn(0f, 1.4f)
 
-                      // Shadows + Ambiance shadow opening
                       val shadWeight = (1f - v.coerceIn(0f, 1f)).pow(2.1f)
                       v += (sha * 0.34f + amb * 0.14f) * shadWeight
 
-                      // Highlights + Ambiance highlight roll-off
                       val highWeight = v.coerceIn(0f, 1f).pow(2.1f)
                       v += (hig * 0.34f - amb * 0.10f) * highWeight
 
@@ -735,18 +833,15 @@ jobs:
                           var g = (gIn / 255f) * lumScale
                           var b = (bIn / 255f) * lumScale
 
-                          // Warmth
                           r += tempShift
                           g += tempShift * 0.12f
                           b -= tempShift
 
-                          // Saturation + Ambiance richness
                           val l = 0.299f * r + 0.587f * g + 0.114f * b
                           r = l + (r - l) * satMult
                           g = l + (g - l) * satMult
                           b = l + (b - l) * satMult
 
-                          // Vignette
                           if (vig > 0.005f) {
                               val dx = x - cx
                               val normDist = (dx * dx + dySq) / maxDistSq
@@ -775,14 +870,12 @@ jobs:
                       val fullGraded = applySnapseedTuneGrade(fullSrc)
                       fullSrc.recycle()
 
-                      // Write to temp file first so ExifInterface can copy all original camera tags
                       val tempFile = File(cacheDir, "snapseed_style_export.jpg")
                       FileOutputStream(tempFile).use { out ->
                           fullGraded.compress(Bitmap.CompressFormat.JPEG, 97, out)
                       }
                       fullGraded.recycle()
 
-                      // Copy full EXIF metadata from original photo (Snapseed-style EXIF preservation)
                       try {
                           contentResolver.openInputStream(item.uri)?.use { srcStream ->
                               val srcExif = ExifInterface(srcStream)
@@ -817,7 +910,6 @@ jobs:
                           }
                       } catch (_: Exception) {}
 
-                      // Snapseed naming style: edit__<original_base>.jpg
                       val cleanBase = item.displayName
                           .removePrefix("edit__")
                           .removePrefix("snapseed__")
@@ -1320,7 +1412,7 @@ jobs:
               }
 
               private fun startBackgroundThread() {
-                  backgroundThread = HandlerThread("ProCamV35Bg").also { it.start() }
+                  backgroundThread = HandlerThread("ProCamV36Bg").also { it.start() }
                   backgroundHandler = Handler(backgroundThread.looper)
               }
 
@@ -1662,9 +1754,8 @@ jobs:
               }
 
               private fun triggerShutter() {
-                  shutterInner.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-
                   if (shootingMode == 2) {
+                      fireShutterFeedbackEffect()
                       if (!lightTrailActive) {
                           lightTrailAccumBitmap?.recycle()
                           lightTrailAccumBitmap = null
@@ -1728,6 +1819,8 @@ jobs:
                   val device = cameraDevice ?: return
                   val session = captureSession ?: return
 
+                  fireShutterFeedbackEffect()
+
                   val baseTime = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
                   val tag = "PRO_$baseTime"
                   pendingNamesQueue.add(tag)
@@ -1741,9 +1834,6 @@ jobs:
                   applyCameraParameters(stillBuilder, null)
 
                   runOnUiThread {
-                      shutterInner.animate().scaleX(0.82f).scaleY(0.82f).setDuration(90).withEndAction {
-                          shutterInner.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
-                      }.start()
                       statusHudText.text = if (shootingMode == 1) "DBL EXPOSURE..." else "SAVING..."
                   }
 
@@ -1791,6 +1881,15 @@ jobs:
                   }
 
                   session.captureBurst(requests, object : CameraCaptureSession.CaptureCallback() {
+                      override fun onCaptureStarted(
+                          session: CameraCaptureSession,
+                          request: CaptureRequest,
+                          timestamp: Long,
+                          frameNumber: Long
+                      ) {
+                          fireShutterFeedbackEffect()
+                      }
+
                       override fun onCaptureCompleted(
                           session: CameraCaptureSession,
                           request: CaptureRequest,
@@ -1961,9 +2060,9 @@ jobs:
               }
 
               // =====================================================================
-              // PROSHOT V3.5 UI + GALLERY + SNAPSEED GESTURE DARKROOM MODAL
+              // PROSHOT V3.6 UI + SHUTTER CURTAIN OVERLAY + GALLERY + SNAPSEED EDITOR
               // =====================================================================
-              private fun buildProShotV35Interface(): View {
+              private fun buildProShotV36Interface(): View {
                   val outerFrame = FrameLayout(this).apply {
                       setBackgroundColor(Color.parseColor("#0B0A09"))
                   }
@@ -2082,6 +2181,17 @@ jobs:
                       layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
                   }
 
+                  // Camera Shutter Curtain Blackout Effect Layer
+                  shutterCurtainView = View(this).apply {
+                      visibility = View.GONE
+                      alpha = 0f
+                      setBackgroundColor(Color.BLACK)
+                      layoutParams = FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.MATCH_PARENT
+                      )
+                  }
+
                   statusHudText = TextView(this).apply {
                       text = "LEVEL_3 · AE · AF"
                       setTextColor(Color.parseColor("#F5F3EF"))
@@ -2186,6 +2296,7 @@ jobs:
                   viewfinderContainer.addView(doubleExpGhostView)
                   viewfinderContainer.addView(peakingOverlay)
                   viewfinderContainer.addView(hudOverlay)
+                  viewfinderContainer.addView(shutterCurtainView)
                   viewfinderContainer.addView(statusHudText)
                   viewfinderContainer.addView(rgbHistogramView)
                   viewfinderContainer.addView(modeBanner)
@@ -2550,7 +2661,7 @@ jobs:
                   val editorLayout = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       isClickable = true
-                      layoutParams = FrameLayout.LayoutParams(
+                      layoutParams = LinearLayout.LayoutParams(
                           FrameLayout.LayoutParams.MATCH_PARENT,
                           FrameLayout.LayoutParams.MATCH_PARENT
                       )
@@ -2608,7 +2719,6 @@ jobs:
                       )
                   }
 
-                  // Snapseed-style Floating Pill (Tap to pick tool, or Swipe Up/Down on photo)
                   snapseedToolPill = TextView(this).apply {
                       text = "↕ Brightness   +0"
                       textSize = 12f
@@ -2651,7 +2761,6 @@ jobs:
                       ).apply { setMargins(0, 0, 0, 16) }
                   }
 
-                  // Snapseed Signature 2-Axis Touch Gesture on Image
                   editorCenter.setOnTouchListener { _, ev ->
                       when (ev.actionMasked) {
                           MotionEvent.ACTION_DOWN -> {
@@ -2699,7 +2808,6 @@ jobs:
                       setBackgroundColor(Color.parseColor("#121110"))
                   }
 
-                  // Sub-mode switcher: TUNE IMAGE vs LOOKS
                   val subModeRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER
@@ -2727,7 +2835,6 @@ jobs:
                   subModeRow.addView(modeLooksTab)
                   editorBottomDeck.addView(subModeRow)
 
-                  // Tune Image Deck
                   tuneDeckContainer = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                   }
@@ -2779,7 +2886,6 @@ jobs:
                   tuneDeckContainer.addView(tabScroll)
                   editorBottomDeck.addView(tuneDeckContainer)
 
-                  // Looks Strip
                   looksStripScroll = HorizontalScrollView(this).apply {
                       isHorizontalScrollBarEnabled = false
                       visibility = View.GONE
