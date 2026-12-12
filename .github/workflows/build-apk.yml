@@ -68,8 +68,8 @@ jobs:
                   applicationId = "com.mahmoud.promanualcam"
                   minSdk = 29
                   targetSdk = 35
-                  versionCode = 16
-                  versionName = "4.3"
+                  versionCode = 17
+                  versionName = "4.4"
               }
               buildTypes {
                   release {
@@ -167,7 +167,7 @@ jobs:
           </manifest>
           EOF
 
-      - name: Write MainActivity.kt (v4.3 Lightroom Local Masking & HSL Color Mixer)
+      - name: Write MainActivity.kt (v4.4 Multi-Lens, 2-Axis Arch Level, Keystone & Copy/Paste)
         run: |
           cat << 'EOF' > app/src/main/java/com/mahmoud/promanualcam/MainActivity.kt
           package com.mahmoud.promanualcam
@@ -273,6 +273,7 @@ jobs:
               private lateinit var snapseedGestureHint: TextView
               private lateinit var editorParamLabel: TextView
               private lateinit var editorSeekBar: SeekBar
+              private lateinit var pasteEditBtn: TextView
 
               private lateinit var tuneDeckContainer: LinearLayout
               private lateinit var looksStripScroll: HorizontalScrollView
@@ -296,9 +297,11 @@ jobs:
               private lateinit var hslLumBar: SeekBar
               private lateinit var hslReadoutLabel: TextView
 
-              // Crop Deck Controls
+              // Crop & Keystone Deck Controls
               private lateinit var straightenLabel: TextView
               private lateinit var straightenSeekBar: SeekBar
+              private lateinit var keystoneVBar: SeekBar
+              private lateinit var keystoneHBar: SeekBar
               private lateinit var flipCropBtn: TextView
 
               private lateinit var modeTuneTab: TextView
@@ -348,6 +351,16 @@ jobs:
               private var rawReader: ImageReader? = null
               private var analysisReader: ImageReader? = null
 
+              // Multi-Lens Discovery & State
+              private data class CameraLensProfile(
+                  val id: String,
+                  val shortLabel: String,
+                  val fullTitle: String,
+                  val isFront: Boolean,
+                  val focalMm: Float
+              )
+              private val availableLenses = ArrayList<CameraLensProfile>()
+              private var activeLensIndex = 0
               private var cameraId: String = "0"
               private var useFrontCamera = false
               private lateinit var characteristics: CameraCharacteristics
@@ -436,6 +449,7 @@ jobs:
               private var activeTimer: CountDownTimer? = null
               private var isDraggingFocus = false
               private var smoothedTilt = 0f
+              private var smoothedPitch = 0f
               private var wasLevel = false
 
               // Gallery State
@@ -455,7 +469,7 @@ jobs:
               private var galleryInfoVisible = true
 
               // =====================================================================
-              // DARKROOM STATE: TUNE + LOOKS + LOCAL MASKS + HSL COLOR MIXER + CROP
+              // DARKROOM STATE: TUNE + LOOKS + MASKS + HSL + CROP + KEYSTONE + CLIPBOARD
               // =====================================================================
               private data class LocalMaskLayer(
                   var enabled: Boolean = false,
@@ -465,13 +479,24 @@ jobs:
                   var p1y: Float = 0.18f,
                   var p2x: Float = 0.5f,
                   var p2y: Float = 0.58f,
-                  var exposure: Float = 0f,   // -100..+100
-                  var contrast: Float = 0f,   // -100..+100
-                  var saturation: Float = 0f, // -100..+100
-                  var warmth: Float = 0f      // -100..+100
+                  var exposure: Float = 0f,
+                  var contrast: Float = 0f,
+                  var saturation: Float = 0f,
+                  var warmth: Float = 0f
               ) {
                   fun copyLayer(): LocalMaskLayer = copy()
               }
+
+              private data class DarkroomClipboard(
+                  val tune: FloatArray,
+                  val masks: Array<LocalMaskLayer>,
+                  val hslHue: FloatArray,
+                  val hslSat: FloatArray,
+                  val hslLum: FloatArray,
+                  val keystoneV: Float,
+                  val keystoneH: Float
+              )
+              private var copiedEditSettings: DarkroomClipboard? = null
 
               private val localMasks = arrayOf(
                   LocalMaskLayer(enabled = false, type = 0, p1x = 0.5f, p1y = 0.15f, p2x = 0.5f, p2y = 0.55f),
@@ -479,10 +504,9 @@ jobs:
                   LocalMaskLayer(enabled = false, type = 2, p1x = 0.5f, p1y = 0.3f, p2x = 0.5f, p2y = 0.7f)
               )
               private var activeMaskSlot = 0
-              private var activeMaskParamIdx = 0 // 0=EXP, 1=CON, 2=SAT, 3=WRM
+              private var activeMaskParamIdx = 0
               private var showMaskRedTint = false
 
-              // 7 HSL Bands: RED(0), ORG(30), YEL(60), GRN(120), AQUA(180), BLU(235), PUR(290)
               private val hslBandNames = listOf("RED", "ORG", "YEL", "GRN", "AQUA", "BLU", "PUR")
               private val hslBandCenters = floatArrayOf(0f, 30f, 60f, 120f, 180f, 235f, 290f)
               private val hslBandColors = intArrayOf(
@@ -494,10 +518,10 @@ jobs:
                   Color.parseColor("#2F80ED"),
                   Color.parseColor("#BB6BD9")
               )
-              private val hslHueShifts = FloatArray(7) // -45..+45 deg
-              private val hslSatShifts = FloatArray(7) // -100..+100
-              private val hslLumShifts = FloatArray(7) // -100..+100
-              private var activeHslBand = 5 // Default to BLU (skies)
+              private val hslHueShifts = FloatArray(7)
+              private val hslSatShifts = FloatArray(7)
+              private val hslLumShifts = FloatArray(7)
+              private var activeHslBand = 5
 
               private var editorSourceBitmap: Bitmap? = null
               private var editorEditedBitmap: Bitmap? = null
@@ -508,6 +532,8 @@ jobs:
               private var cropAspectChoice = 0
               private var cropNormRect = RectF(0f, 0f, 1f, 1f)
               private var straightenAngleDeg = 0f
+              private var keystoneVerticalPct = 0f   // -30..+30
+              private var keystoneHorizontalPct = 0f // -30..+30
               private var quarterTurns90 = 0
               private var flipHorizontal = false
               private var wasStraightenZero = true
@@ -599,6 +625,7 @@ jobs:
                   ActivityResultContracts.RequestMultiplePermissions()
               ) { results ->
                   if (results[Manifest.permission.CAMERA] == true) {
+                      discoverAvailableLenses()
                       if (textureView.isAvailable) openCamera()
                       loadLatestThumbnailAsync()
                   }
@@ -617,6 +644,7 @@ jobs:
                   }
 
                   restoreUserPreferences()
+                  discoverAvailableLenses()
 
                   scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                       override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -631,6 +659,7 @@ jobs:
                   applySafeSystemBarInsets()
                   hudOverlay.setGridMode(gridMode)
                   hudOverlay.setAspectMask(aspectMode)
+                  syncLensButtonLabel()
                   applyExposureDialMode("AUTO", showToast = false)
               }
 
@@ -638,6 +667,116 @@ jobs:
                   shutterSound?.release()
                   shutterSound = null
                   super.onDestroy()
+              }
+
+              // =====================================================================
+              // MULTI-LENS DISCOVERY & SWITCHING (0.6x / 1x / 2x / SELF)
+              // =====================================================================
+              private fun discoverAvailableLenses() {
+                  availableLenses.clear()
+                  try {
+                      val seenFocalGroups = HashSet<String>()
+                      val rearList = ArrayList<CameraLensProfile>()
+                      val frontList = ArrayList<CameraLensProfile>()
+
+                      for (id in cameraManager.cameraIdList) {
+                          val chars = cameraManager.getCameraCharacteristics(id)
+                          val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: continue
+                          val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                          val rawFocal = focals?.firstOrNull() ?: 4.7f
+                          val sensorSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                          val eq35mm = if (sensorSize != null && sensorSize.width > 0f) {
+                              ((rawFocal / sensorSize.width) * 36f).roundToInt()
+                          } else {
+                              (rawFocal * 5.1f).roundToInt()
+                          }
+
+                          val isFront = (facing == CameraCharacteristics.LENS_FACING_FRONT)
+                          val key = "${facing}_${(eq35mm / 4)}"
+                          if (seenFocalGroups.contains(key)) continue
+                          seenFocalGroups.add(key)
+
+                          if (isFront) {
+                              frontList.add(
+                                  CameraLensProfile(
+                                      id = id,
+                                      shortLabel = "SELF",
+                                      fullTitle = "Front Selfie (${eq35mm}mm eq.)",
+                                      isFront = true,
+                                      focalMm = rawFocal
+                                  )
+                              )
+                          } else {
+                              val (shortTag, roleName) = when {
+                                  eq35mm <= 18 -> Pair("0.6x", "Ultra-Wide (${eq35mm}mm)")
+                                  eq35mm >= 42 -> Pair("2x", "Telephoto (${eq35mm}mm)")
+                                  else -> Pair("24mm", "Main Wide (${eq35mm}mm)")
+                              }
+                              rearList.add(
+                                  CameraLensProfile(
+                                      id = id,
+                                      shortLabel = shortTag,
+                                      fullTitle = roleName,
+                                      isFront = false,
+                                      focalMm = rawFocal
+                                  )
+                              )
+                          }
+                      }
+
+                      rearList.sortBy { it.focalMm }
+                      availableLenses.addAll(rearList)
+                      availableLenses.addAll(frontList)
+
+                      val mainIdx = availableLenses.indexOfFirst { !it.isFront && it.shortLabel == "24mm" }
+                      activeLensIndex = if (mainIdx >= 0) mainIdx else 0
+                  } catch (_: Exception) {}
+
+                  if (availableLenses.isEmpty()) {
+                      availableLenses.add(CameraLensProfile("0", "24mm", "Main Camera", false, 4.7f))
+                      availableLenses.add(CameraLensProfile("1", "SELF", "Front Camera", true, 3.5f))
+                      activeLensIndex = 0
+                  }
+                  val current = availableLenses[activeLensIndex]
+                  cameraId = current.id
+                  useFrontCamera = current.isFront
+              }
+
+              private fun syncLensButtonLabel() {
+                  if (!::flipCamBtn.isInitialized || availableLenses.isEmpty()) return
+                  val lens = availableLenses[activeLensIndex.coerceIn(0, availableLenses.size - 1)]
+                  flipCamBtn.text = lens.shortLabel
+              }
+
+              private fun cycleNextLens() {
+                  if (availableLenses.size <= 1) return
+                  activeLensIndex = (activeLensIndex + 1) % availableLenses.size
+                  switchToLens(activeLensIndex)
+              }
+
+              private fun showLensPickerDialog() {
+                  if (availableLenses.isEmpty()) return
+                  val labels = availableLenses.map { it.fullTitle }.toTypedArray()
+                  AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                      .setTitle("Select Camera Lens")
+                      .setSingleChoiceItems(labels, activeLensIndex) { dialog, which ->
+                          switchToLens(which)
+                          dialog.dismiss()
+                      }
+                      .setNegativeButton("Cancel", null)
+                      .show()
+              }
+
+              private fun switchToLens(index: Int) {
+                  activeLensIndex = index.coerceIn(0, availableLenses.size - 1)
+                  val chosen = availableLenses[activeLensIndex]
+                  cameraId = chosen.id
+                  useFrontCamera = chosen.isFront
+                  zoomLevel = 1.0f
+                  syncLensButtonLabel()
+                  closeCamera()
+                  openCamera()
+                  Toast.makeText(this, chosen.fullTitle, Toast.LENGTH_SHORT).show()
               }
 
               // =====================================================================
@@ -841,10 +980,54 @@ jobs:
               }
 
               // =====================================================================
-              // LIGHTROOM-STYLE DARKROOM: TUNE + LOOKS + MASKS + HSL COLOR + CROP
+              // DARKROOM: TUNE + LOOKS + MASKS + HSL + CROP + KEYSTONE + COPY/PASTE
               // =====================================================================
               private fun getOrientedSourceDimensions(src: Bitmap): Pair<Int, Int> {
                   return if (quarterTurns90 % 2 == 1) Pair(src.height, src.width) else Pair(src.width, src.height)
+              }
+
+              private fun copyCurrentDarkroomSettings() {
+                  copiedEditSettings = DarkroomClipboard(
+                      tune = tuneValues.copyOf(),
+                      masks = arrayOf(
+                          localMasks[0].copyLayer(),
+                          localMasks[1].copyLayer(),
+                          localMasks[2].copyLayer()
+                      ),
+                      hslHue = hslHueShifts.copyOf(),
+                      hslSat = hslSatShifts.copyOf(),
+                      hslLum = hslLumShifts.copyOf(),
+                      keystoneV = keystoneVerticalPct,
+                      keystoneH = keystoneHorizontalPct
+                  )
+                  styleChip(pasteEditBtn, true)
+                  Toast.makeText(this, "Copied grading settings for series paste", Toast.LENGTH_SHORT).show()
+              }
+
+              private fun pasteDarkroomSettings() {
+                  val clip = copiedEditSettings ?: run {
+                      Toast.makeText(this, "Copy settings from a photo first", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  for (i in tuneValues.indices) tuneValues[i] = clip.tune[i]
+                  for (i in 0 until 3) localMasks[i] = clip.masks[i].copyLayer()
+                  for (i in 0 until 7) {
+                      hslHueShifts[i] = clip.hslHue[i]
+                      hslSatShifts[i] = clip.hslSat[i]
+                      hslLumShifts[i] = clip.hslLum[i]
+                  }
+                  keystoneVerticalPct = clip.keystoneV
+                  keystoneHorizontalPct = clip.keystoneH
+                  keystoneVBar.progress = (keystoneVerticalPct + 30f).toInt().coerceIn(0, 60)
+                  keystoneHBar.progress = (keystoneHorizontalPct + 30f).toInt().coerceIn(0, 60)
+
+                  activeLookName = "PASTED"
+                  updateLookChipsHighlight()
+                  selectSnapseedTool(editorActiveIdx)
+                  syncMaskDeckUi()
+                  selectHslBand(activeHslBand)
+                  scheduleEditorRender()
+                  Toast.makeText(this, "Pasted grading settings!", Toast.LENGTH_SHORT).show()
               }
 
               private fun openSnapseedEditor() {
@@ -867,6 +1050,8 @@ jobs:
                   cropAspectChoice = 0
                   cropNormRect = RectF(0f, 0f, 1f, 1f)
                   straightenAngleDeg = 0f
+                  keystoneVerticalPct = 0f
+                  keystoneHorizontalPct = 0f
                   quarterTurns90 = 0
                   flipHorizontal = false
                   wasStraightenZero = true
@@ -886,8 +1071,11 @@ jobs:
                           updateLookChipsHighlight()
                           updateCropChipsHighlight()
                           styleChip(flipCropBtn, false)
+                          styleChip(pasteEditBtn, copiedEditSettings != null)
                           straightenSeekBar.progress = 150
-                          straightenLabel.text = "STRAIGHTEN: 0.0° · DRAG CORNERS TO CROP"
+                          keystoneVBar.progress = 30
+                          keystoneHBar.progress = 30
+                          straightenLabel.text = "LEVEL: 0.0° · KEYSTONE V: 0 · H: 0"
                           scheduleEditorRender()
                       }
                   }
@@ -1090,6 +1278,8 @@ jobs:
                   val applyCropNow = (editorSubMode != 4)
                   val rectSnapshot = RectF(cropNormRect)
                   val angleSnapshot = straightenAngleDeg
+                  val kvSnapshot = keystoneVerticalPct
+                  val khSnapshot = keystoneHorizontalPct
                   val turnsSnapshot = quarterTurns90
                   val flipSnapshot = flipHorizontal
                   val masksSnapshot = arrayOf(
@@ -1106,8 +1296,8 @@ jobs:
                   backgroundHandler.post {
                       editorRenderPending = false
                       val src = editorSourceBitmap ?: return@post
-                      val geomBmp = applyOrientationStraightenAndCrop(
-                          src, turnsSnapshot, flipSnapshot, angleSnapshot, rectSnapshot, applyCropNow
+                      val geomBmp = applyOrientationKeystoneStraightenAndCrop(
+                          src, turnsSnapshot, flipSnapshot, angleSnapshot, kvSnapshot, khSnapshot, rectSnapshot, applyCropNow
                       )
                       val graded = applyFullDarkroomPipeline(
                           geomBmp,
@@ -1134,11 +1324,13 @@ jobs:
                   }
               }
 
-              private fun applyOrientationStraightenAndCrop(
+              private fun applyOrientationKeystoneStraightenAndCrop(
                   src: Bitmap,
                   turns90: Int,
                   flipH: Boolean,
                   angleDeg: Float,
+                  kvPct: Float,
+                  khPct: Float,
                   normRect: RectF,
                   shouldCrop: Boolean
               ): Bitmap {
@@ -1152,6 +1344,35 @@ jobs:
                       val oriented = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
                       if (oriented != src) {
                           working = oriented
+                          shouldRecycleWorking = true
+                      }
+                  }
+
+                  // Architectural Perspective Keystone Correction (Vertical & Horizontal)
+                  if (abs(kvPct) >= 0.3f || abs(khPct) >= 0.3f) {
+                      val w = working.width.toFloat()
+                      val h = working.height.toFloat()
+                      val srcPts = floatArrayOf(0f, 0f, w, 0f, 0f, h, w, h)
+
+                      val dxTop = if (kvPct > 0f) (kvPct / 100f) * w * 0.5f else 0f
+                      val dxBot = if (kvPct < 0f) (-kvPct / 100f) * w * 0.5f else 0f
+                      val dyLeft = if (khPct > 0f) (khPct / 100f) * h * 0.5f else 0f
+                      val dyRight = if (khPct < 0f) (-khPct / 100f) * h * 0.5f else 0f
+
+                      // Map pinched corners outward to full rectangle so converging walls become vertical/horizontal
+                      val pinchedSrc = floatArrayOf(
+                          dxTop, dyLeft,
+                          w - dxTop, dyRight,
+                          dxBot, h - dyLeft,
+                          w - dxBot, h - dyRight
+                      )
+                      val polyMatrix = Matrix()
+                      if (polyMatrix.setPolyToPoly(pinchedSrc, 0, srcPts, 0, 4)) {
+                          val ksBmp = Bitmap.createBitmap(working.width, working.height, Bitmap.Config.ARGB_8888)
+                          val canvas = Canvas(ksBmp)
+                          canvas.drawBitmap(working, polyMatrix, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+                          if (shouldRecycleWorking) working.recycle()
+                          working = ksBmp
                           shouldRecycleWorking = true
                       }
                   }
@@ -1205,7 +1426,6 @@ jobs:
               ): Float {
                   var w = when (mask.type) {
                       0 -> {
-                          // LINEAR GRADIENT (1.0 at p1 -> smooth fade to 0.0 at p2)
                           val vx = (mask.p2x - mask.p1x) * aspectRatio
                           val vy = (mask.p2y - mask.p1y)
                           val lenSq = max(0.0004f, vx * vx + vy * vy)
@@ -1215,7 +1435,6 @@ jobs:
                           1f - (proj * proj * (3f - 2f * proj))
                       }
                       1 -> {
-                          // RADIAL GRADIENT (1.0 at center p1 -> smooth feather to radius p2)
                           val rx = (mask.p2x - mask.p1x) * aspectRatio
                           val ry = (mask.p2y - mask.p1y)
                           val radius = max(0.04f, hypot(rx, ry))
@@ -1225,14 +1444,8 @@ jobs:
                           val t = 1f - dist
                           t * t * (3f - 2f * t)
                       }
-                      2 -> {
-                          // LUMINANCE HIGHLIGHTS
-                          ((luma - 0.45f) / 0.45f).coerceIn(0f, 1f).pow(1.5f)
-                      }
-                      else -> {
-                          // LUMINANCE SHADOWS
-                          ((0.55f - luma) / 0.45f).coerceIn(0f, 1f).pow(1.5f)
-                      }
+                      2 -> ((luma - 0.45f) / 0.45f).coerceIn(0f, 1f).pow(1.5f)
+                      else -> ((0.55f - luma) / 0.45f).coerceIn(0f, 1f).pow(1.5f)
                   }
                   if (mask.invert) w = 1f - w
                   return w.coerceIn(0f, 1f)
@@ -1323,7 +1536,6 @@ jobs:
                           g = l + (g - l) * satMult
                           b = l + (b - l) * satMult
 
-                          // 1. LIGHTROOM HSL COLOR MIXER
                           if (hasAnyHsl) {
                               val rC = r.coerceIn(0f, 1f)
                               val gC = g.coerceIn(0f, 1f)
@@ -1378,7 +1590,6 @@ jobs:
                               }
                           }
 
-                          // 2. LIGHTROOM LOCAL MASKS (Up to 3 Layers)
                           if (hasAnyMask) {
                               val nx = x * invW
                               val curLum = (0.299f * r + 0.587f * g + 0.114f * b).coerceIn(0f, 1f)
@@ -1418,7 +1629,6 @@ jobs:
                               }
                           }
 
-                          // 3. VIGNETTE & SPOTLIGHT
                           if (vig > 0.005f || spot > 0.005f) {
                               val dx = x - cx
                               val normDist = (dx * dx + dySq) / maxDistSq
@@ -1444,6 +1654,8 @@ jobs:
                   val item = galleryItems.getOrNull(galleryIndex) ?: return
                   val rectSnapshot = RectF(cropNormRect)
                   val angleSnapshot = straightenAngleDeg
+                  val kvSnapshot = keystoneVerticalPct
+                  val khSnapshot = keystoneHorizontalPct
                   val turnsSnapshot = quarterTurns90
                   val flipSnapshot = flipHorizontal
                   val masksSnapshot = arrayOf(
@@ -1458,8 +1670,8 @@ jobs:
 
                   backgroundHandler.post {
                       val fullSrc = decodeSampledBitmapFromUri(item.uri, 4000) ?: return@post
-                      val fullCropped = applyOrientationStraightenAndCrop(
-                          fullSrc, turnsSnapshot, flipSnapshot, angleSnapshot, rectSnapshot, true
+                      val fullCropped = applyOrientationKeystoneStraightenAndCrop(
+                          fullSrc, turnsSnapshot, flipSnapshot, angleSnapshot, kvSnapshot, khSnapshot, rectSnapshot, true
                       )
                       if (fullCropped != fullSrc) fullSrc.recycle()
                       val fullGraded = applyFullDarkroomPipeline(
@@ -1571,7 +1783,7 @@ jobs:
               }
 
               // =====================================================================
-              // LIVE AUTO-ORIENTING SPIRIT LEVEL + ROTATING CAMERA UI + EXIF ANGLE
+              // 2-AXIS ARCHITECTURAL PITCH & ROLL LEVEL + ROTATING UI
               // =====================================================================
               override fun onSensorChanged(event: SensorEvent?) {
                   val type = event?.sensor?.type ?: return
@@ -1605,14 +1817,16 @@ jobs:
                   if (horizonTilt < -180f) horizonTilt += 360f
 
                   smoothedTilt = smoothedTilt * 0.72f + horizonTilt * 0.28f
-                  val isLevelNow = abs(smoothedTilt) < 1.2f
+                  val rawPitch = Math.toDegrees(atan2(az.toDouble(), xyMag.toDouble())).toFloat()
+                  smoothedPitch = smoothedPitch * 0.72f + rawPitch * 0.28f
+
+                  val isLevelNow = abs(smoothedTilt) < 1.2f && abs(smoothedPitch) < 2.2f
                   if (isLevelNow && !wasLevel) {
                       hudOverlay.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                   }
                   wasLevel = isLevelNow
 
-                  val pitchDeg = Math.toDegrees(atan2(az.toDouble(), xyMag.toDouble())).toFloat()
-                  hudOverlay.updateLevel(smoothedTilt, snappedBase, pitchDeg)
+                  hudOverlay.updateLevel(smoothedTilt, snappedBase, smoothedPitch)
               }
 
               override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
@@ -2020,7 +2234,7 @@ jobs:
               }
 
               private fun startBackgroundThread() {
-                  backgroundThread = HandlerThread("ProCamV43Bg").also { it.start() }
+                  backgroundThread = HandlerThread("ProCamV44Bg").also { it.start() }
                   backgroundHandler = Handler(backgroundThread.looper)
               }
 
@@ -2066,12 +2280,11 @@ jobs:
               // =====================================================================
               private fun openCamera() {
                   try {
-                      val targetFacing = if (useFrontCamera) CameraCharacteristics.LENS_FACING_FRONT
-                      else CameraCharacteristics.LENS_FACING_BACK
-
-                      cameraId = cameraManager.cameraIdList.firstOrNull { id ->
-                          cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == targetFacing
-                      } ?: cameraManager.cameraIdList[0]
+                      val chosenLens = availableLenses.getOrNull(activeLensIndex)
+                      if (chosenLens != null) {
+                          cameraId = chosenLens.id
+                          useFrontCamera = chosenLens.isFront
+                      }
 
                       characteristics = cameraManager.getCameraCharacteristics(cameraId)
                       val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
@@ -2731,7 +2944,7 @@ jobs:
               }
 
               // =====================================================================
-              // LEICA / PROSHOT HARDWARE CAMERA BODY UI + LIGHTROOM DARKROOM (v4.3)
+              // LEICA / PROSHOT HARDWARE CAMERA BODY UI + DARKROOM (v4.4)
               // =====================================================================
               private fun buildLeicaProShotHardwareUI(): View {
                   val outerFrame = FrameLayout(this).apply {
@@ -3174,13 +3387,8 @@ jobs:
                           setStroke(3, Color.parseColor("#3A3733"))
                           setColor(Color.parseColor("#181715"))
                       }
-                      setOnClickListener {
-                          useFrontCamera = !useFrontCamera
-                          flipCamBtn.text = if (useFrontCamera) "SELF" else "24mm"
-                          zoomLevel = 1.0f
-                          closeCamera()
-                          openCamera()
-                      }
+                      setOnClickListener { cycleNextLens() }
+                      setOnLongClickListener { showLensPickerDialog(); true }
                   }
                   rotatableUiViews.add(flipCamBtn)
                   flipSlot.addView(flipCamBtn)
@@ -3363,7 +3571,7 @@ jobs:
                   outerFrame.addView(galleryModal)
 
                   // =================================================================
-                  // LIGHTROOM + SNAPSEED DARKROOM (TUNE · LOOKS · MASK · COLOR · CROP)
+                  // DARKROOM EDITOR (TUNE · LOOKS · MASK · COLOR · CROP + KEYSTONE)
                   // =================================================================
                   editorModal = FrameLayout(this).apply {
                       visibility = View.GONE
@@ -3395,7 +3603,7 @@ jobs:
 
                   val cancelEditBtn = makeChip("✕", false) { closeSnapseedEditor() }
 
-                  val holdOrigBtn = makeChip("COMPARE", false) {}.apply {
+                  val holdOrigBtn = makeChip("ORIG", false) {}.apply {
                       setOnTouchListener { v, ev ->
                           when (ev.action) {
                               MotionEvent.ACTION_DOWN -> {
@@ -3411,6 +3619,9 @@ jobs:
                       }
                   }
 
+                  val copyEditBtn = makeChip("COPY", false) { copyCurrentDarkroomSettings() }
+                  pasteEditBtn = makeChip("PASTE", false) { pasteDarkroomSettings() }
+
                   val resetEditBtn = makeChip("RESET", false) {
                       for (i in 0 until 3) localMasks[i].enabled = false
                       for (i in 0 until 7) {
@@ -3423,11 +3634,15 @@ jobs:
                       cropAspectChoice = 0
                       cropNormRect = RectF(0f, 0f, 1f, 1f)
                       straightenAngleDeg = 0f
+                      keystoneVerticalPct = 0f
+                      keystoneHorizontalPct = 0f
                       quarterTurns90 = 0
                       flipHorizontal = false
                       wasStraightenZero = true
                       straightenSeekBar.progress = 150
-                      straightenLabel.text = "STRAIGHTEN: 0.0° · DRAG CORNERS TO CROP"
+                      keystoneVBar.progress = 30
+                      keystoneHBar.progress = 30
+                      straightenLabel.text = "LEVEL: 0.0° · KEYSTONE V: 0 · H: 0"
                       styleChip(flipCropBtn, false)
                       editorSourceBitmap?.let { src ->
                           interactiveCropOverlay.resetCropBox(src.width, src.height, 0)
@@ -3438,10 +3653,10 @@ jobs:
 
                   val saveEditBtn = makeChip("EXPORT ✓", true) { saveSnapseedCopyWithExif() }
 
-                  listOf(cancelEditBtn, holdOrigBtn, resetEditBtn, saveEditBtn).forEachIndexed { i, b ->
+                  listOf(cancelEditBtn, holdOrigBtn, copyEditBtn, pasteEditBtn, resetEditBtn, saveEditBtn).forEachIndexed { i, b ->
                       b.gravity = Gravity.CENTER
                       editorTopBar.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                          if (i > 0) leftMargin = 8
+                          if (i > 0) leftMargin = 5
                       })
                   }
                   editorLayout.addView(editorTopBar)
@@ -3577,7 +3792,7 @@ jobs:
                   val subModeRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER
-                      setPadding(0, 4, 0, 12)
+                      setPadding(0, 4, 0, 10)
                   }
                   modeTuneTab = makeChip("TUNE", true) { switchEditorSubMode(0) }.apply { gravity = Gravity.CENTER }
                   modeLooksTab = makeChip("LOOKS", false) { switchEditorSubMode(1) }.apply { gravity = Gravity.CENTER }
@@ -3660,7 +3875,7 @@ jobs:
                   looksStripScroll.addView(looksRow)
                   editorBottomDeck.addView(looksStripScroll)
 
-                  // 2. LIGHTROOM LOCAL MASKING DECK (M1 / M2 / M3)
+                  // 2. LIGHTROOM LOCAL MASKING DECK
                   maskDeckContainer = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       visibility = View.GONE
@@ -3887,56 +4102,94 @@ jobs:
                   }
                   editorBottomDeck.addView(colorDeckContainer)
 
-                  // 4. INTERACTIVE CROP & STRAIGHTEN DECK
+                  // 4. INTERACTIVE CROP, STRAIGHTEN & PERSPECTIVE KEYSTONE DECK
                   cropDeckContainer = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       visibility = View.GONE
                   }
 
                   straightenLabel = TextView(this).apply {
-                      text = "STRAIGHTEN: 0.0° · DRAG CORNERS TO CROP"
+                      text = "LEVEL: 0.0° · KEYSTONE V: 0 · H: 0"
                       setTextColor(Color.parseColor("#F5F3EF"))
                       textSize = 11f
                       typeface = Typeface.MONOSPACE
                       gravity = Gravity.CENTER
-                      setPadding(0, 4, 0, 6)
+                      setPadding(0, 2, 0, 4)
                   }
                   cropDeckContainer.addView(straightenLabel)
 
-                  straightenSeekBar = SeekBar(this).apply {
-                      max = 300
-                      progress = 150
-                      setPadding(8, 10, 8, 12)
-                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                          override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                              if (fromUser) {
-                                  val snappedP = if (p in 144..156) 150 else p
-                                  if (snappedP != p) sb?.progress = 150
-                                  val isZeroNow = (snappedP == 150)
-                                  if (isZeroNow && !wasStraightenZero) {
-                                      sb?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                  }
-                                  wasStraightenZero = isZeroNow
-
-                                  straightenAngleDeg = (snappedP - 150) / 10f
-                                  straightenLabel.text = if (isZeroNow) {
-                                      "STRAIGHTEN: 0.0° (LEVEL) · DRAG CORNERS"
-                                  } else {
-                                      String.format(Locale.US, "STRAIGHTEN: %+.1f° · DRAG CORNERS", straightenAngleDeg)
-                                  }
-                                  scheduleEditorRender()
-                              }
-                          }
-                          override fun onStartTrackingTouch(sb: SeekBar?) {}
-                          override fun onStopTrackingTouch(sb: SeekBar?) {}
-                      })
+                  fun updateCropReadout() {
+                      straightenLabel.text = String.format(
+                          Locale.US,
+                          "LEVEL: %+.1f° · KEYSTONE V: %+.0f · H: %+.0f",
+                          straightenAngleDeg, keystoneVerticalPct, keystoneHorizontalPct
+                      )
                   }
-                  cropDeckContainer.addView(straightenSeekBar)
+
+                  fun makeGeometrySliderRow(tag: String, maxVal: Int, initVal: Int, onChange: (SeekBar?, Int) -> Unit): SeekBar {
+                      val row = LinearLayout(this).apply {
+                          orientation = LinearLayout.HORIZONTAL
+                          gravity = Gravity.CENTER_VERTICAL
+                          setPadding(4, 3, 4, 3)
+                      }
+                      val lbl = TextView(this).apply {
+                          text = tag
+                          textSize = 10f
+                          typeface = Typeface.MONOSPACE
+                          setTextColor(Color.parseColor("#CFCBC4"))
+                          layoutParams = LinearLayout.LayoutParams(62, LinearLayout.LayoutParams.WRAP_CONTENT)
+                      }
+                      val sb = SeekBar(this).apply {
+                          max = maxVal
+                          progress = initVal
+                          layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                          setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                              override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                                  if (fromUser) onChange(s, p)
+                              }
+                              override fun onStartTrackingTouch(s: SeekBar?) {}
+                              override fun onStopTrackingTouch(s: SeekBar?) {}
+                          })
+                      }
+                      row.addView(lbl)
+                      row.addView(sb)
+                      cropDeckContainer.addView(row)
+                      return sb
+                  }
+
+                  straightenSeekBar = makeGeometrySliderRow("LEVEL", 300, 150) { sb, p ->
+                      val snappedP = if (p in 144..156) 150 else p
+                      if (snappedP != p) sb?.progress = 150
+                      val isZeroNow = (snappedP == 150)
+                      if (isZeroNow && !wasStraightenZero) {
+                          sb?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                      }
+                      wasStraightenZero = isZeroNow
+                      straightenAngleDeg = (snappedP - 150) / 10f
+                      updateCropReadout()
+                      scheduleEditorRender()
+                  }
+
+                  keystoneVBar = makeGeometrySliderRow("KEY V", 60, 30) { sb, p ->
+                      val snapped = if (p in 28..32) 30 else p
+                      if (snapped != p) sb?.progress = 30
+                      keystoneVerticalPct = (snapped - 30).toFloat()
+                      updateCropReadout()
+                      scheduleEditorRender()
+                  }
+
+                  keystoneHBar = makeGeometrySliderRow("KEY H", 60, 30) { sb, p ->
+                      val snapped = if (p in 28..32) 30 else p
+                      if (snapped != p) sb?.progress = 30
+                      keystoneHorizontalPct = (snapped - 30).toFloat()
+                      updateCropReadout()
+                      scheduleEditorRender()
+                  }
 
                   val rotateFlipRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER
-                      setPadding(0, 0, 0, 10)
+                      setPadding(0, 4, 0, 6)
                   }
 
                   val rotate90Btn = makeChip("ROT 90° ↻", false) {
@@ -3972,7 +4225,7 @@ jobs:
                   val cropRatioRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER
-                      setPadding(0, 2, 0, 10)
+                      setPadding(0, 2, 0, 8)
                   }
                   cropRatios.forEach { (ratioId, label) ->
                       val chip = makeChip(label, ratioId == 0) {
@@ -4200,7 +4453,7 @@ jobs:
               }
 
               // =====================================================================
-              // INTERACTIVE LOCAL MASK OVERLAY (DRAGGABLE LINEAR & RADIAL HANDLES)
+              // INTERACTIVE LOCAL MASK OVERLAY
               // =====================================================================
               private class InteractiveMaskOverlayView(
                   context: Context,
@@ -4215,7 +4468,7 @@ jobs:
                   private var p2y = 0.58f
 
                   private val imgBounds = RectF()
-                  private var activeHandle = 0 // 1 = p1, 2 = p2
+                  private var activeHandle = 0
 
                   private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                       color = Color.argb(200, 224, 159, 90)
@@ -4258,7 +4511,7 @@ jobs:
                   }
 
                   override fun onTouchEvent(event: MotionEvent): Boolean {
-                      if (maskType > 1) return false // Luma masks don't need draggable points
+                      if (maskType > 1) return false
                       computeImageBounds()
                       if (imgBounds.width() <= 10f) return false
 
@@ -4287,7 +4540,6 @@ jobs:
                                   val dy = ny - p1y
                                   p1x = nx; p1y = ny
                                   if (maskType == 1) {
-                                      // Move radial feather handle with center
                                       p2x = (p2x + dx).coerceIn(0.02f, 0.98f)
                                       p2y = (p2y + dy).coerceIn(0.02f, 0.98f)
                                   }
@@ -4990,6 +5242,15 @@ jobs:
                       strokeCap = Paint.Cap.ROUND
                       isAntiAlias = true
                   }
+                  private val pitchRingPaint = Paint().apply {
+                      style = Paint.Style.STROKE
+                      strokeWidth = 2.2f
+                      isAntiAlias = true
+                  }
+                  private val pitchDotPaint = Paint().apply {
+                      style = Paint.Style.FILL
+                      isAntiAlias = true
+                  }
                   private val reticlePaint = Paint().apply {
                       style = Paint.Style.STROKE
                       strokeWidth = 2.5f
@@ -5080,18 +5341,33 @@ jobs:
                           5 -> drawGoldenSpiral(canvas, w, h)
                       }
 
+                      // 2-AXIS ARCHITECTURAL LEVEL (Roll Horizon + Vertical Pitch Plumb)
                       val cx = w / 2f
                       val cy = h / 2f
-                      val isLevel = abs(horizonTiltDeg) < 1.2f
-                      levelPaint.color = if (isLevel) Color.parseColor("#6FCF97") else Color.argb(195, 255, 255, 255)
+                      val isRollLevel = abs(horizonTiltDeg) < 1.2f
+                      val isPitchPlumb = abs(pitchDeg) < 2.2f
+                      val bothLevel = isRollLevel && isPitchPlumb
+
+                      levelPaint.color = if (bothLevel) Color.parseColor("#6FCF97")
+                      else if (isRollLevel) Color.parseColor("#E09F5A")
+                      else Color.argb(195, 255, 255, 255)
 
                       canvas.save()
                       canvas.rotate(-baseOrientationDeg, cx, cy)
                       canvas.drawLine(cx - 125f, cy, cx - 82f, cy, levelPaint)
                       canvas.drawLine(cx + 82f, cy, cx + 125f, cy, levelPaint)
 
+                      // Center Pitch Target Ring + Moving Vertical Plumb Dot
+                      pitchRingPaint.color = if (isPitchPlumb) Color.parseColor("#6FCF97") else Color.argb(140, 255, 255, 255)
+                      canvas.drawCircle(cx, cy, 16f, pitchRingPaint)
+
+                      val pitchOffsetPx = (pitchDeg.coerceIn(-35f, 35f) / 35f) * 44f
+                      pitchDotPaint.color = if (isPitchPlumb) Color.parseColor("#6FCF97") else Color.parseColor("#E09F5A")
+                      canvas.drawCircle(cx, cy + pitchOffsetPx, 6f, pitchDotPaint)
+
                       canvas.rotate(-horizonTiltDeg.coerceIn(-45f, 45f), cx, cy)
-                      canvas.drawLine(cx - 66f, cy, cx + 66f, cy, levelPaint)
+                      canvas.drawLine(cx - 66f, cy, cx - 20f, cy, levelPaint)
+                      canvas.drawLine(cx + 20f, cy, cx + 66f, cy, levelPaint)
                       canvas.restore()
 
                       if (reticleAlpha > 0 && reticleX >= 0f) {
