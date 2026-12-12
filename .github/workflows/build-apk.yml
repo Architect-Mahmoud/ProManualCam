@@ -68,8 +68,8 @@ jobs:
                   applicationId = "com.mahmoud.promanualcam"
                   minSdk = 29
                   targetSdk = 35
-                  versionCode = 15
-                  versionName = "4.2"
+                  versionCode = 16
+                  versionName = "4.3"
               }
               buildTypes {
                   release {
@@ -167,7 +167,7 @@ jobs:
           </manifest>
           EOF
 
-      - name: Write MainActivity.kt (v4.2 Leica/ProShot Hardware Camera UI Overhaul)
+      - name: Write MainActivity.kt (v4.3 Lightroom Local Masking & HSL Color Mixer)
         run: |
           cat << 'EOF' > app/src/main/java/com/mahmoud/promanualcam/MainActivity.kt
           package com.mahmoud.promanualcam
@@ -261,25 +261,50 @@ jobs:
               private lateinit var galleryRgbHist: RgbHistogramView
               private lateinit var galleryInfoBtn: TextView
 
-              // Snapseed-Style Darkroom Editor Modal Views
+              // Darkroom Editor Modal Views (TUNE, LOOKS, MASK, COLOR, CROP)
               private lateinit var editorModal: FrameLayout
               private lateinit var editorTopBar: LinearLayout
               private lateinit var editorBottomDeck: LinearLayout
               private lateinit var editorPreviewView: ImageView
               private lateinit var interactiveCropOverlay: InteractiveCropOverlayView
+              private lateinit var interactiveMaskOverlay: InteractiveMaskOverlayView
               private lateinit var editorHistView: RgbHistogramView
               private lateinit var snapseedToolPill: TextView
               private lateinit var snapseedGestureHint: TextView
               private lateinit var editorParamLabel: TextView
               private lateinit var editorSeekBar: SeekBar
+
               private lateinit var tuneDeckContainer: LinearLayout
               private lateinit var looksStripScroll: HorizontalScrollView
+              private lateinit var maskDeckContainer: LinearLayout
+              private lateinit var colorDeckContainer: LinearLayout
               private lateinit var cropDeckContainer: LinearLayout
+
+              // Mask Deck Controls
+              private val maskSlotButtons = ArrayList<TextView>()
+              private lateinit var maskTypeChip: TextView
+              private lateinit var maskInvertChip: TextView
+              private lateinit var maskTintChip: TextView
+              private lateinit var maskParamLabel: TextView
+              private lateinit var maskSeekBar: SeekBar
+              private val maskParamTabs = ArrayList<TextView>()
+
+              // HSL Color Mixer Controls
+              private val hslBandButtons = ArrayList<TextView>()
+              private lateinit var hslHueBar: SeekBar
+              private lateinit var hslSatBar: SeekBar
+              private lateinit var hslLumBar: SeekBar
+              private lateinit var hslReadoutLabel: TextView
+
+              // Crop Deck Controls
               private lateinit var straightenLabel: TextView
               private lateinit var straightenSeekBar: SeekBar
               private lateinit var flipCropBtn: TextView
+
               private lateinit var modeTuneTab: TextView
               private lateinit var modeLooksTab: TextView
+              private lateinit var modeMaskTab: TextView
+              private lateinit var modeColorTab: TextView
               private lateinit var modeCropTab: TextView
               private val editorTabViews = HashMap<String, TextView>()
               private val lookChipViews = HashMap<String, TextView>()
@@ -310,7 +335,7 @@ jobs:
               private lateinit var precisionWheel: PrecisionCameraWheelView
               private lateinit var wbPresetStrip: LinearLayout
 
-              // Bottom Action Row (Thumbnail + Knurled Exposure Dial + Two-Stage Shutter + Lens Switch)
+              // Bottom Action Row
               private lateinit var thumbPreview: ImageView
               private lateinit var expDialBtn: TextView
               private lateinit var shutterOuter: View
@@ -368,7 +393,6 @@ jobs:
               private var manualKelvin: Int = 5500
               private var zoomLevel: Float = 1.0f
 
-              // Device Physical Orientation
               @Volatile private var currentDeviceOrientationDeg: Int = 0
 
               // Pro Shooting Modes
@@ -430,11 +454,55 @@ jobs:
               private var galleryIndex = 0
               private var galleryInfoVisible = true
 
-              // Snapseed-Style Tune Image, Looks & Interactive Crop State
+              // =====================================================================
+              // DARKROOM STATE: TUNE + LOOKS + LOCAL MASKS + HSL COLOR MIXER + CROP
+              // =====================================================================
+              private data class LocalMaskLayer(
+                  var enabled: Boolean = false,
+                  var type: Int = 0, // 0=LINEAR, 1=RADIAL, 2=LUMA_HIGH, 3=LUMA_SHAD
+                  var invert: Boolean = false,
+                  var p1x: Float = 0.5f,
+                  var p1y: Float = 0.18f,
+                  var p2x: Float = 0.5f,
+                  var p2y: Float = 0.58f,
+                  var exposure: Float = 0f,   // -100..+100
+                  var contrast: Float = 0f,   // -100..+100
+                  var saturation: Float = 0f, // -100..+100
+                  var warmth: Float = 0f      // -100..+100
+              ) {
+                  fun copyLayer(): LocalMaskLayer = copy()
+              }
+
+              private val localMasks = arrayOf(
+                  LocalMaskLayer(enabled = false, type = 0, p1x = 0.5f, p1y = 0.15f, p2x = 0.5f, p2y = 0.55f),
+                  LocalMaskLayer(enabled = false, type = 1, p1x = 0.5f, p1y = 0.5f, p2x = 0.78f, p2y = 0.5f),
+                  LocalMaskLayer(enabled = false, type = 2, p1x = 0.5f, p1y = 0.3f, p2x = 0.5f, p2y = 0.7f)
+              )
+              private var activeMaskSlot = 0
+              private var activeMaskParamIdx = 0 // 0=EXP, 1=CON, 2=SAT, 3=WRM
+              private var showMaskRedTint = false
+
+              // 7 HSL Bands: RED(0), ORG(30), YEL(60), GRN(120), AQUA(180), BLU(235), PUR(290)
+              private val hslBandNames = listOf("RED", "ORG", "YEL", "GRN", "AQUA", "BLU", "PUR")
+              private val hslBandCenters = floatArrayOf(0f, 30f, 60f, 120f, 180f, 235f, 290f)
+              private val hslBandColors = intArrayOf(
+                  Color.parseColor("#EB5757"),
+                  Color.parseColor("#F2994A"),
+                  Color.parseColor("#F2C94C"),
+                  Color.parseColor("#6FCF97"),
+                  Color.parseColor("#56CCF2"),
+                  Color.parseColor("#2F80ED"),
+                  Color.parseColor("#BB6BD9")
+              )
+              private val hslHueShifts = FloatArray(7) // -45..+45 deg
+              private val hslSatShifts = FloatArray(7) // -100..+100
+              private val hslLumShifts = FloatArray(7) // -100..+100
+              private var activeHslBand = 5 // Default to BLU (skies)
+
               private var editorSourceBitmap: Bitmap? = null
               private var editorEditedBitmap: Bitmap? = null
               private var editorActiveIdx = 0
-              private var editorSubMode = 0
+              private var editorSubMode = 0 // 0=TUNE, 1=LOOKS, 2=MASK, 3=COLOR, 4=CROP
               private var activeLookName = "CURRENT"
               private val tuneValues = FloatArray(9)
               private var cropAspectChoice = 0
@@ -649,9 +717,7 @@ jobs:
                   }
               }
 
-              private fun isHardwareAeActive(): Boolean {
-                  return expDialMode == "AUTO" || expDialMode == "P"
-              }
+              private fun isHardwareAeActive(): Boolean = expDialMode == "AUTO" || expDialMode == "P"
 
               private fun recomputeShutterPriorityIso() {
                   val evScale = 2.0.pow((evCompensationSteps * evStep).toDouble())
@@ -668,10 +734,7 @@ jobs:
 
               private fun fireShutterFeedbackEffect() {
                   runOnUiThread {
-                      try {
-                          shutterSound?.play(MediaActionSound.SHUTTER_CLICK)
-                      } catch (_: Exception) {}
-
+                      try { shutterSound?.play(MediaActionSound.SHUTTER_CLICK) } catch (_: Exception) {}
                       shutterInner.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                       shutterInner.animate().cancel()
                       shutterInner.animate().scaleX(0.84f).scaleY(0.84f).setDuration(65).withEndAction {
@@ -778,7 +841,7 @@ jobs:
               }
 
               // =====================================================================
-              // SNAPSEED-STYLE "TUNE", "LOOKS" & INTERACTIVE "CROP" ENGINE
+              // LIGHTROOM-STYLE DARKROOM: TUNE + LOOKS + MASKS + HSL COLOR + CROP
               // =====================================================================
               private fun getOrientedSourceDimensions(src: Bitmap): Pair<Int, Int> {
                   return if (quarterTurns90 % 2 == 1) Pair(src.height, src.width) else Pair(src.width, src.height)
@@ -787,6 +850,19 @@ jobs:
               private fun openSnapseedEditor() {
                   val item = galleryItems.getOrNull(galleryIndex) ?: return
                   for (i in tuneValues.indices) tuneValues[i] = 0f
+                  for (i in 0 until 7) {
+                      hslHueShifts[i] = 0f
+                      hslSatShifts[i] = 0f
+                      hslLumShifts[i] = 0f
+                  }
+                  localMasks[0] = LocalMaskLayer(enabled = false, type = 0, p1x = 0.5f, p1y = 0.16f, p2x = 0.5f, p2y = 0.56f)
+                  localMasks[1] = LocalMaskLayer(enabled = false, type = 1, p1x = 0.5f, p1y = 0.5f, p2x = 0.78f, p2y = 0.5f)
+                  localMasks[2] = LocalMaskLayer(enabled = false, type = 2, p1x = 0.5f, p1y = 0.3f, p2x = 0.5f, p2y = 0.7f)
+                  activeMaskSlot = 0
+                  activeMaskParamIdx = 0
+                  showMaskRedTint = false
+                  activeHslBand = 5
+
                   activeLookName = "CURRENT"
                   cropAspectChoice = 0
                   cropNormRect = RectF(0f, 0f, 1f, 1f)
@@ -805,6 +881,8 @@ jobs:
                           interactiveCropOverlay.resetCropBox(bmp.width, bmp.height, 0)
                           switchEditorSubMode(0)
                           selectSnapseedTool(0)
+                          syncMaskDeckUi()
+                          selectHslBand(5)
                           updateLookChipsHighlight()
                           updateCropChipsHighlight()
                           styleChip(flipCropBtn, false)
@@ -831,29 +909,108 @@ jobs:
 
                   tuneDeckContainer.visibility = if (mode == 0) View.VISIBLE else View.GONE
                   looksStripScroll.visibility = if (mode == 1) View.VISIBLE else View.GONE
-                  cropDeckContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
+                  maskDeckContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
+                  colorDeckContainer.visibility = if (mode == 3) View.VISIBLE else View.GONE
+                  cropDeckContainer.visibility = if (mode == 4) View.VISIBLE else View.GONE
 
                   snapseedToolPill.visibility = if (mode == 0) View.VISIBLE else View.GONE
                   snapseedGestureHint.visibility = if (mode == 0) View.VISIBLE else View.GONE
 
-                  val cropPad = if (mode == 2) 56 else 0
+                  val isCrop = (mode == 4)
+                  val cropPad = if (isCrop) 56 else 0
                   editorPreviewView.setPadding(cropPad, cropPad, cropPad, cropPad)
                   interactiveCropOverlay.setEdgeOffsetPx(cropPad.toFloat())
-                  interactiveCropOverlay.visibility = if (mode == 2) View.VISIBLE else View.GONE
+                  interactiveCropOverlay.visibility = if (isCrop) View.VISIBLE else View.GONE
 
-                  if (mode == 2) {
+                  val isMask = (mode == 2)
+                  interactiveMaskOverlay.visibility = if (isMask) View.VISIBLE else View.GONE
+                  if (isMask) {
+                      val m = localMasks[activeMaskSlot]
+                      if (!m.enabled) {
+                          m.enabled = true
+                          syncMaskDeckUi()
+                      }
+                      editorSourceBitmap?.let { src ->
+                          val (ow, oh) = getOrientedSourceDimensions(src)
+                          interactiveMaskOverlay.syncMaskState(ow, oh, localMasks[activeMaskSlot])
+                      }
+                      scheduleEditorRender()
+                  } else if (prevMode == 2 && showMaskRedTint) {
+                      showMaskRedTint = false
+                      styleChip(maskTintChip, false)
+                      scheduleEditorRender()
+                  }
+
+                  if (isCrop) {
                       editorSourceBitmap?.let { src ->
                           val (ow, oh) = getOrientedSourceDimensions(src)
                           interactiveCropOverlay.syncImageGeometry(ow, oh, cropNormRect, cropAspectChoice)
                       }
                       scheduleEditorRender()
-                  } else if (prevMode == 2) {
+                  } else if (prevMode == 4) {
                       scheduleEditorRender()
                   }
 
                   styleChip(modeTuneTab, mode == 0)
                   styleChip(modeLooksTab, mode == 1)
-                  styleChip(modeCropTab, mode == 2)
+                  styleChip(modeMaskTab, mode == 2)
+                  styleChip(modeColorTab, mode == 3)
+                  styleChip(modeCropTab, mode == 4)
+              }
+
+              private fun syncMaskDeckUi() {
+                  val m = localMasks[activeMaskSlot]
+                  maskSlotButtons.forEachIndexed { idx, btn ->
+                      val slotMask = localMasks[idx]
+                      btn.text = if (slotMask.enabled) "M${idx + 1} ●" else "M${idx + 1}"
+                      styleChip(btn, idx == activeMaskSlot)
+                  }
+                  maskTypeChip.text = when (m.type) {
+                      1 -> "RADIAL"
+                      2 -> "LUMA HI"
+                      3 -> "LUMA LO"
+                      else -> "LINEAR"
+                  }
+                  styleChip(maskTypeChip, m.enabled)
+                  styleChip(maskInvertChip, m.invert)
+                  styleChip(maskTintChip, showMaskRedTint)
+
+                  val paramNames = listOf("EXPOSURE", "CONTRAST", "SATURATION", "WARMTH")
+                  maskParamTabs.forEachIndexed { idx, tab ->
+                      tab.setTextColor(if (idx == activeMaskParamIdx) Color.parseColor("#E09F5A") else Color.parseColor("#8E8980"))
+                  }
+                  val v = when (activeMaskParamIdx) {
+                      1 -> m.contrast
+                      2 -> m.saturation
+                      3 -> m.warmth
+                      else -> m.exposure
+                  }
+                  maskSeekBar.progress = (v + 100f).toInt().coerceIn(0, 200)
+                  maskParamLabel.text = String.format(Locale.US, "MASK %d · %s: %+.0f", activeMaskSlot + 1, paramNames[activeMaskParamIdx], v)
+
+                  editorSourceBitmap?.let { src ->
+                      val (ow, oh) = getOrientedSourceDimensions(src)
+                      interactiveMaskOverlay.syncMaskState(ow, oh, m)
+                  }
+              }
+
+              private fun selectHslBand(bandIdx: Int) {
+                  activeHslBand = bandIdx.coerceIn(0, 6)
+                  hslBandButtons.forEachIndexed { idx, btn ->
+                      styleChip(btn, idx == activeHslBand)
+                      btn.setTextColor(if (idx == activeHslBand) Color.BLACK else hslBandColors[idx])
+                  }
+                  val hVal = hslHueShifts[activeHslBand]
+                  val sVal = hslSatShifts[activeHslBand]
+                  val lVal = hslLumShifts[activeHslBand]
+                  hslHueBar.progress = (hVal + 45f).toInt().coerceIn(0, 90)
+                  hslSatBar.progress = (sVal + 100f).toInt().coerceIn(0, 200)
+                  hslLumBar.progress = (lVal + 100f).toInt().coerceIn(0, 200)
+                  hslReadoutLabel.text = String.format(
+                      Locale.US,
+                      "%s  ·  H %+.0f°  ·  S %+.0f  ·  L %+.0f",
+                      hslBandNames[activeHslBand], hVal, sVal, lVal
+                  )
               }
 
               private fun applySnapseedLook(name: String, values: FloatArray) {
@@ -930,11 +1087,21 @@ jobs:
               private fun scheduleEditorRender() {
                   if (editorRenderPending) return
                   editorRenderPending = true
-                  val applyCropNow = (editorSubMode != 2)
+                  val applyCropNow = (editorSubMode != 4)
                   val rectSnapshot = RectF(cropNormRect)
                   val angleSnapshot = straightenAngleDeg
                   val turnsSnapshot = quarterTurns90
                   val flipSnapshot = flipHorizontal
+                  val masksSnapshot = arrayOf(
+                      localMasks[0].copyLayer(),
+                      localMasks[1].copyLayer(),
+                      localMasks[2].copyLayer()
+                  )
+                  val activeSlotSnapshot = activeMaskSlot
+                  val tintOverlaySnapshot = (editorSubMode == 2 && showMaskRedTint)
+                  val hueSnapshot = hslHueShifts.copyOf()
+                  val satSnapshot = hslSatShifts.copyOf()
+                  val lumSnapshot = hslLumShifts.copyOf()
 
                   backgroundHandler.post {
                       editorRenderPending = false
@@ -942,7 +1109,15 @@ jobs:
                       val geomBmp = applyOrientationStraightenAndCrop(
                           src, turnsSnapshot, flipSnapshot, angleSnapshot, rectSnapshot, applyCropNow
                       )
-                      val graded = applySnapseedTuneGrade(geomBmp)
+                      val graded = applyFullDarkroomPipeline(
+                          geomBmp,
+                          masksSnapshot,
+                          activeSlotSnapshot,
+                          tintOverlaySnapshot,
+                          hueSnapshot,
+                          satSnapshot,
+                          lumSnapshot
+                      )
                       if (geomBmp != src) geomBmp.recycle()
 
                       val hist = computeBitmapHistogram(graded)
@@ -1021,7 +1196,57 @@ jobs:
                   return cropped
               }
 
-              private fun applySnapseedTuneGrade(src: Bitmap): Bitmap {
+              private fun evaluateMaskWeight(
+                  mask: LocalMaskLayer,
+                  nx: Float,
+                  ny: Float,
+                  luma: Float,
+                  aspectRatio: Float
+              ): Float {
+                  var w = when (mask.type) {
+                      0 -> {
+                          // LINEAR GRADIENT (1.0 at p1 -> smooth fade to 0.0 at p2)
+                          val vx = (mask.p2x - mask.p1x) * aspectRatio
+                          val vy = (mask.p2y - mask.p1y)
+                          val lenSq = max(0.0004f, vx * vx + vy * vy)
+                          val px = (nx - mask.p1x) * aspectRatio
+                          val py = (ny - mask.p1y)
+                          val proj = ((px * vx + py * vy) / lenSq).coerceIn(0f, 1f)
+                          1f - (proj * proj * (3f - 2f * proj))
+                      }
+                      1 -> {
+                          // RADIAL GRADIENT (1.0 at center p1 -> smooth feather to radius p2)
+                          val rx = (mask.p2x - mask.p1x) * aspectRatio
+                          val ry = (mask.p2y - mask.p1y)
+                          val radius = max(0.04f, hypot(rx, ry))
+                          val dx = (nx - mask.p1x) * aspectRatio
+                          val dy = (ny - mask.p1y)
+                          val dist = (hypot(dx, dy) / radius).coerceIn(0f, 1f)
+                          val t = 1f - dist
+                          t * t * (3f - 2f * t)
+                      }
+                      2 -> {
+                          // LUMINANCE HIGHLIGHTS
+                          ((luma - 0.45f) / 0.45f).coerceIn(0f, 1f).pow(1.5f)
+                      }
+                      else -> {
+                          // LUMINANCE SHADOWS
+                          ((0.55f - luma) / 0.45f).coerceIn(0f, 1f).pow(1.5f)
+                      }
+                  }
+                  if (mask.invert) w = 1f - w
+                  return w.coerceIn(0f, 1f)
+              }
+
+              private fun applyFullDarkroomPipeline(
+                  src: Bitmap,
+                  masks: Array<LocalMaskLayer>,
+                  activeSlot: Int,
+                  showRedTint: Boolean,
+                  hueShifts: FloatArray,
+                  satShifts: FloatArray,
+                  lumShifts: FloatArray
+              ): Bitmap {
                   val w = src.width
                   val h = src.height
                   val pixels = IntArray(w * h)
@@ -1042,17 +1267,19 @@ jobs:
                   val satMult = (1f + sat + amb * 0.22f).coerceIn(0f, 2.2f)
                   val tempShift = wrm * 0.18f
 
+                  val hasAnyMask = masks.any { it.enabled }
+                  val hasAnyHsl = hueShifts.any { abs(it) > 0.2f } ||
+                      satShifts.any { abs(it) > 0.5f } ||
+                      lumShifts.any { abs(it) > 0.5f }
+
                   val toneLut = FloatArray(256)
                   for (i in 0..255) {
                       var v = (i / 255f) * expMult
                       v = v.coerceIn(0f, 1.4f)
-
                       val shadWeight = (1f - v.coerceIn(0f, 1f)).pow(2.1f)
                       v += (sha * 0.34f + amb * 0.14f) * shadWeight
-
                       val highWeight = v.coerceIn(0f, 1f).pow(2.1f)
                       v += (hig * 0.34f - amb * 0.10f) * highWeight
-
                       v = v.coerceIn(0f, 1f)
                       v = ((v - 0.5f) * contrastFactor + 0.5f).coerceIn(0f, 1f)
                       toneLut[i] = v
@@ -1061,8 +1288,12 @@ jobs:
                   val cx = w * 0.5f
                   val cy = h * 0.5f
                   val maxDistSq = cx * cx + cy * cy
+                  val aspect = w.toFloat() / max(1, h)
+                  val invW = 1f / max(1, w)
+                  val invH = 1f / max(1, h)
 
                   for (y in 0 until h) {
+                      val ny = y * invH
                       val dy = y - cy
                       val dySq = dy * dy
                       val rowOffset = y * w
@@ -1092,6 +1323,102 @@ jobs:
                           g = l + (g - l) * satMult
                           b = l + (b - l) * satMult
 
+                          // 1. LIGHTROOM HSL COLOR MIXER
+                          if (hasAnyHsl) {
+                              val rC = r.coerceIn(0f, 1f)
+                              val gC = g.coerceIn(0f, 1f)
+                              val bC = b.coerceIn(0f, 1f)
+                              val maxC = max(rC, max(gC, bC))
+                              val minC = min(rC, min(gC, bC))
+                              val delta = maxC - minC
+                              if (delta > 0.015f) {
+                                  var hue = when (maxC) {
+                                      rC -> 60f * (((gC - bC) / delta) % 6f)
+                                      gC -> 60f * (((bC - rC) / delta) + 2f)
+                                      else -> 60f * (((rC - gC) / delta) + 4f)
+                                  }
+                                  if (hue < 0f) hue += 360f
+                                  val satHsl = if (maxC > 0f) delta / maxC else 0f
+                                  var lumHsl = (maxC + minC) * 0.5f
+
+                                  var dH = 0f
+                                  var dS = 0f
+                                  var dL = 0f
+                                  for (bi in 0 until 7) {
+                                      var diff = abs(hue - hslBandCenters[bi])
+                                      if (diff > 180f) diff = 360f - diff
+                                      if (diff < 48f) {
+                                          val weight = 1f - (diff / 48f)
+                                          dH += hueShifts[bi] * weight
+                                          dS += (satShifts[bi] / 100f) * weight
+                                          dL += (lumShifts[bi] / 100f) * weight
+                                      }
+                                  }
+
+                                  if (abs(dH) > 0.1f || abs(dS) > 0.005f || abs(dL) > 0.005f) {
+                                      hue = (hue + dH + 360f) % 360f
+                                      val newSat = (satHsl * (1f + dS)).coerceIn(0f, 1f)
+                                      lumHsl = (lumHsl + dL * 0.35f).coerceIn(0f, 1f)
+
+                                      val cVal = (1f - abs(2f * lumHsl - 1f)) * newSat
+                                      val xVal = cVal * (1f - abs((hue / 60f) % 2f - 1f))
+                                      val mVal = lumHsl - cVal * 0.5f
+                                      val (r1, g1, b1) = when {
+                                          hue < 60f -> Triple(cVal, xVal, 0f)
+                                          hue < 120f -> Triple(xVal, cVal, 0f)
+                                          hue < 180f -> Triple(0f, cVal, xVal)
+                                          hue < 240f -> Triple(0f, xVal, cVal)
+                                          hue < 300f -> Triple(xVal, 0f, cVal)
+                                          else -> Triple(cVal, 0f, xVal)
+                                      }
+                                      r = r1 + mVal
+                                      g = g1 + mVal
+                                      b = b1 + mVal
+                                  }
+                              }
+                          }
+
+                          // 2. LIGHTROOM LOCAL MASKS (Up to 3 Layers)
+                          if (hasAnyMask) {
+                              val nx = x * invW
+                              val curLum = (0.299f * r + 0.587f * g + 0.114f * b).coerceIn(0f, 1f)
+                              for (mi in 0 until 3) {
+                                  val mask = masks[mi]
+                                  if (!mask.enabled) continue
+                                  val mw = evaluateMaskWeight(mask, nx, ny, curLum, aspect)
+                                  if (mw > 0.005f) {
+                                      if (abs(mask.exposure) > 0.5f) {
+                                          val mExp = 2.0f.pow((mask.exposure / 100f) * 1.25f * mw)
+                                          r *= mExp; g *= mExp; b *= mExp
+                                      }
+                                      if (abs(mask.contrast) > 0.5f) {
+                                          val mCon = 1f + (mask.contrast / 100f) * 0.55f * mw
+                                          r = (r - 0.5f) * mCon + 0.5f
+                                          g = (g - 0.5f) * mCon + 0.5f
+                                          b = (b - 0.5f) * mCon + 0.5f
+                                      }
+                                      if (abs(mask.warmth) > 0.5f) {
+                                          val mWrm = (mask.warmth / 100f) * 0.18f * mw
+                                          r += mWrm; b -= mWrm
+                                      }
+                                      if (abs(mask.saturation) > 0.5f) {
+                                          val mSat = (1f + (mask.saturation / 100f) * mw).coerceIn(0f, 2.2f)
+                                          val ml = 0.299f * r + 0.587f * g + 0.114f * b
+                                          r = ml + (r - ml) * mSat
+                                          g = ml + (g - ml) * mSat
+                                          b = ml + (b - ml) * mSat
+                                      }
+                                      if (showRedTint && mi == activeSlot) {
+                                          val tintAlpha = mw * 0.42f
+                                          r = r * (1f - tintAlpha) + 0.92f * tintAlpha
+                                          g *= (1f - tintAlpha * 0.7f)
+                                          b *= (1f - tintAlpha * 0.7f)
+                                      }
+                                  }
+                              }
+                          }
+
+                          // 3. VIGNETTE & SPOTLIGHT
                           if (vig > 0.005f || spot > 0.005f) {
                               val dx = x - cx
                               val normDist = (dx * dx + dySq) / maxDistSq
@@ -1119,6 +1446,14 @@ jobs:
                   val angleSnapshot = straightenAngleDeg
                   val turnsSnapshot = quarterTurns90
                   val flipSnapshot = flipHorizontal
+                  val masksSnapshot = arrayOf(
+                      localMasks[0].copyLayer(),
+                      localMasks[1].copyLayer(),
+                      localMasks[2].copyLayer()
+                  )
+                  val hueSnapshot = hslHueShifts.copyOf()
+                  val satSnapshot = hslSatShifts.copyOf()
+                  val lumSnapshot = hslLumShifts.copyOf()
                   Toast.makeText(this, "Exporting edit__ copy with original EXIF...", Toast.LENGTH_SHORT).show()
 
                   backgroundHandler.post {
@@ -1127,7 +1462,15 @@ jobs:
                           fullSrc, turnsSnapshot, flipSnapshot, angleSnapshot, rectSnapshot, true
                       )
                       if (fullCropped != fullSrc) fullSrc.recycle()
-                      val fullGraded = applySnapseedTuneGrade(fullCropped)
+                      val fullGraded = applyFullDarkroomPipeline(
+                          fullCropped,
+                          masksSnapshot,
+                          0,
+                          false,
+                          hueSnapshot,
+                          satSnapshot,
+                          lumSnapshot
+                      )
                       fullCropped.recycle()
 
                       val tempFile = File(cacheDir, "snapseed_style_export.jpg")
@@ -1677,7 +2020,7 @@ jobs:
               }
 
               private fun startBackgroundThread() {
-                  backgroundThread = HandlerThread("ProCamV42Bg").also { it.start() }
+                  backgroundThread = HandlerThread("ProCamV43Bg").also { it.start() }
                   backgroundHandler = Handler(backgroundThread.looper)
               }
 
@@ -2388,7 +2731,7 @@ jobs:
               }
 
               // =====================================================================
-              // LEICA / PROSHOT HARDWARE CAMERA BODY UI (v4.2)
+              // LEICA / PROSHOT HARDWARE CAMERA BODY UI + LIGHTROOM DARKROOM (v4.3)
               // =====================================================================
               private fun buildLeicaProShotHardwareUI(): View {
                   val outerFrame = FrameLayout(this).apply {
@@ -2403,7 +2746,7 @@ jobs:
                       )
                   }
 
-                  // TOP MACHINED CAMERA DECK (Anodized Obsidian Metal)
+                  // TOP MACHINED CAMERA DECK
                   topBar = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       setBackgroundColor(Color.parseColor("#0F0E0D"))
@@ -2488,7 +2831,6 @@ jobs:
                   topBar.addView(row2)
                   cameraRoot.addView(topBar)
 
-                  // Subtle 1px Top Metallic Bevel
                   cameraRoot.addView(View(this).apply {
                       setBackgroundColor(Color.parseColor("#24221F"))
                       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 2)
@@ -2529,7 +2871,6 @@ jobs:
                       )
                   }
 
-                  // Top-Left OLED Instrument Pill + Analog EV Scale
                   val oledHudCluster = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       setPadding(16, 10, 16, 10)
@@ -2655,7 +2996,6 @@ jobs:
                   viewfinderContainer.addView(countdownText)
                   cameraRoot.addView(viewfinderContainer)
 
-                  // Subtle 1px Bottom Metallic Bevel
                   cameraRoot.addView(View(this).apply {
                       setBackgroundColor(Color.parseColor("#24221F"))
                       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 2)
@@ -2667,7 +3007,6 @@ jobs:
                       setBackgroundColor(Color.parseColor("#0F0E0D"))
                   }
 
-                  // Engraved OLED Value Strip + AUTO Lock Switch
                   val readoutRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
@@ -2688,7 +3027,6 @@ jobs:
                   readoutRow.addView(autoResetBtn)
                   bottomDeck.addView(readoutRow)
 
-                  // MACHINED KNURLED CAMERA THUMBWHEEL DIAL (Replaces generic SeekBar!)
                   precisionWheel = PrecisionCameraWheelView(
                       context = this,
                       onStepChanged = { idx -> onDialMoved(idx) },
@@ -2738,7 +3076,6 @@ jobs:
                   }
                   bottomDeck.addView(wbPresetStrip)
 
-                  // Parameter Selector Strip with Precision Indicator
                   val paramTabs = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       setPadding(0, 0, 0, 14)
@@ -2755,7 +3092,6 @@ jobs:
                   }
                   bottomDeck.addView(paramTabs)
 
-                  // Bottom Mechanical Deck: [Playback Frame] [Knurled Mode Dial] [2-Stage Leica Shutter] [Lens Switch]
                   val actionRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
@@ -2798,7 +3134,6 @@ jobs:
                   leftActionSlot.addView(thumbPreview)
                   leftActionSlot.addView(expDialBtn)
 
-                  // Two-Stage Brushed Metal & Crimson-Ring Shutter Release
                   val shutterSlot = FrameLayout(this).apply {
                       layoutParams = LinearLayout.LayoutParams(182, 182)
                   }
@@ -2859,7 +3194,7 @@ jobs:
                   outerFrame.addView(cameraRoot)
 
                   // =================================================================
-                  // FULL-SCREEN IN-APP GALLERY + SNAPSEED EDITOR LAUNCHER
+                  // FULL-SCREEN IN-APP GALLERY
                   // =================================================================
                   galleryModal = FrameLayout(this).apply {
                       visibility = View.GONE
@@ -3028,7 +3363,7 @@ jobs:
                   outerFrame.addView(galleryModal)
 
                   // =================================================================
-                  // SNAPSEED-STYLE GESTURE DARKROOM ("TUNE", "LOOKS", "CROP")
+                  // LIGHTROOM + SNAPSEED DARKROOM (TUNE · LOOKS · MASK · COLOR · CROP)
                   // =================================================================
                   editorModal = FrameLayout(this).apply {
                       visibility = View.GONE
@@ -3077,6 +3412,14 @@ jobs:
                   }
 
                   val resetEditBtn = makeChip("RESET", false) {
+                      for (i in 0 until 3) localMasks[i].enabled = false
+                      for (i in 0 until 7) {
+                          hslHueShifts[i] = 0f; hslSatShifts[i] = 0f; hslLumShifts[i] = 0f
+                      }
+                      showMaskRedTint = false
+                      syncMaskDeckUi()
+                      selectHslBand(activeHslBand)
+
                       cropAspectChoice = 0
                       cropNormRect = RectF(0f, 0f, 1f, 1f)
                       straightenAngleDeg = 0f
@@ -3118,6 +3461,18 @@ jobs:
 
                   interactiveCropOverlay = InteractiveCropOverlayView(this) { newNormRect ->
                       cropNormRect = newNormRect
+                  }.apply {
+                      visibility = View.GONE
+                      layoutParams = FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.MATCH_PARENT
+                      )
+                  }
+
+                  interactiveMaskOverlay = InteractiveMaskOverlayView(this) { p1x, p1y, p2x, p2y ->
+                      val m = localMasks[activeMaskSlot]
+                      m.p1x = p1x; m.p1y = p1y; m.p2x = p2x; m.p2y = p2y
+                      scheduleEditorRender()
                   }.apply {
                       visibility = View.GONE
                       layoutParams = FrameLayout.LayoutParams(
@@ -3206,6 +3561,7 @@ jobs:
 
                   editorCenter.addView(editorPreviewView)
                   editorCenter.addView(interactiveCropOverlay)
+                  editorCenter.addView(interactiveMaskOverlay)
                   editorCenter.addView(snapseedToolPill)
                   editorCenter.addView(editorHistView)
                   editorCenter.addView(snapseedGestureHint)
@@ -3217,6 +3573,7 @@ jobs:
                       setBackgroundColor(Color.parseColor("#121110"))
                   }
 
+                  // 5 Darkroom Sub-Modes: TUNE | LOOKS | MASK | COLOR | CROP
                   val subModeRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER
@@ -3224,19 +3581,19 @@ jobs:
                   }
                   modeTuneTab = makeChip("TUNE", true) { switchEditorSubMode(0) }.apply { gravity = Gravity.CENTER }
                   modeLooksTab = makeChip("LOOKS", false) { switchEditorSubMode(1) }.apply { gravity = Gravity.CENTER }
-                  modeCropTab = makeChip("CROP", false) { switchEditorSubMode(2) }.apply { gravity = Gravity.CENTER }
+                  modeMaskTab = makeChip("MASK", false) { switchEditorSubMode(2) }.apply { gravity = Gravity.CENTER }
+                  modeColorTab = makeChip("COLOR", false) { switchEditorSubMode(3) }.apply { gravity = Gravity.CENTER }
+                  modeCropTab = makeChip("CROP", false) { switchEditorSubMode(4) }.apply { gravity = Gravity.CENTER }
 
-                  listOf(modeTuneTab, modeLooksTab, modeCropTab).forEachIndexed { idx, tab ->
+                  listOf(modeTuneTab, modeLooksTab, modeMaskTab, modeColorTab, modeCropTab).forEachIndexed { idx, tab ->
                       subModeRow.addView(tab, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                          if (idx > 0) leftMargin = 10
+                          if (idx > 0) leftMargin = 6
                       })
                   }
                   editorBottomDeck.addView(subModeRow)
 
-                  tuneDeckContainer = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                  }
-
+                  // 0. TUNE DECK
+                  tuneDeckContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                   editorParamLabel = TextView(this).apply {
                       text = "BRIGHTNESS: +0"
                       setTextColor(Color.parseColor("#F5F3EF"))
@@ -3262,12 +3619,8 @@ jobs:
                   }
                   tuneDeckContainer.addView(editorSeekBar)
 
-                  val tabScroll = HorizontalScrollView(this).apply {
-                      isHorizontalScrollBarEnabled = false
-                  }
-                  val tabStrip = LinearLayout(this).apply {
-                      orientation = LinearLayout.HORIZONTAL
-                  }
+                  val tabScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+                  val tabStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                   snapseedTools.forEachIndexed { idx, (key, _) ->
                       val t = TextView(this).apply {
                           text = key
@@ -3284,14 +3637,13 @@ jobs:
                   tuneDeckContainer.addView(tabScroll)
                   editorBottomDeck.addView(tuneDeckContainer)
 
+                  // 1. LOOKS STRIP
                   looksStripScroll = HorizontalScrollView(this).apply {
                       isHorizontalScrollBarEnabled = false
                       visibility = View.GONE
                       setPadding(0, 14, 0, 14)
                   }
-                  val looksRow = LinearLayout(this).apply {
-                      orientation = LinearLayout.HORIZONTAL
-                  }
+                  val looksRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                   snapseedLooks.forEach { (lookName, lookVals) ->
                       val chip = makeChip(lookName, lookName == "CURRENT") {
                           applySnapseedLook(lookName, lookVals)
@@ -3308,6 +3660,234 @@ jobs:
                   looksStripScroll.addView(looksRow)
                   editorBottomDeck.addView(looksStripScroll)
 
+                  // 2. LIGHTROOM LOCAL MASKING DECK (M1 / M2 / M3)
+                  maskDeckContainer = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      visibility = View.GONE
+                  }
+
+                  val maskTopRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(0, 2, 0, 8)
+                  }
+
+                  maskSlotButtons.clear()
+                  for (slot in 0 until 3) {
+                      val slotBtn = makeChip("M${slot + 1}", slot == 0) {
+                          activeMaskSlot = slot
+                          localMasks[slot].enabled = true
+                          syncMaskDeckUi()
+                          scheduleEditorRender()
+                      }.apply {
+                          gravity = Gravity.CENTER
+                          layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                              if (slot > 0) leftMargin = 6
+                          }
+                      }
+                      maskSlotButtons.add(slotBtn)
+                      maskTopRow.addView(slotBtn)
+                  }
+
+                  maskTypeChip = makeChip("LINEAR", true) {
+                      val m = localMasks[activeMaskSlot]
+                      m.enabled = true
+                      m.type = (m.type + 1) % 4
+                      syncMaskDeckUi()
+                      scheduleEditorRender()
+                  }.apply {
+                      gravity = Gravity.CENTER
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f).apply {
+                          leftMargin = 8
+                      }
+                  }
+
+                  maskInvertChip = makeChip("INV", false) {
+                      val m = localMasks[activeMaskSlot]
+                      m.invert = !m.invert
+                      syncMaskDeckUi()
+                      scheduleEditorRender()
+                  }.apply {
+                      gravity = Gravity.CENTER
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
+                          leftMargin = 6
+                      }
+                  }
+
+                  maskTintChip = makeChip("RED", false) {
+                      showMaskRedTint = !showMaskRedTint
+                      syncMaskDeckUi()
+                      scheduleEditorRender()
+                  }.apply {
+                      gravity = Gravity.CENTER
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
+                          leftMargin = 6
+                      }
+                  }
+
+                  val maskClearChip = makeChip("OFF", false) {
+                      localMasks[activeMaskSlot].enabled = false
+                      syncMaskDeckUi()
+                      scheduleEditorRender()
+                  }.apply {
+                      gravity = Gravity.CENTER
+                      setTextColor(Color.parseColor("#EB5757"))
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
+                          leftMargin = 6
+                      }
+                  }
+
+                  maskTopRow.addView(maskTypeChip)
+                  maskTopRow.addView(maskInvertChip)
+                  maskTopRow.addView(maskTintChip)
+                  maskTopRow.addView(maskClearChip)
+                  maskDeckContainer.addView(maskTopRow)
+
+                  maskParamLabel = TextView(this).apply {
+                      text = "MASK 1 · EXPOSURE: +0"
+                      setTextColor(Color.parseColor("#F5F3EF"))
+                      textSize = 11f
+                      typeface = Typeface.MONOSPACE
+                      gravity = Gravity.CENTER
+                      setPadding(0, 2, 0, 4)
+                  }
+                  maskDeckContainer.addView(maskParamLabel)
+
+                  maskSeekBar = SeekBar(this).apply {
+                      max = 200
+                      progress = 100
+                      setPadding(8, 8, 8, 12)
+                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                              if (fromUser) {
+                                  val m = localMasks[activeMaskSlot]
+                                  m.enabled = true
+                                  val v = (p - 100f)
+                                  when (activeMaskParamIdx) {
+                                      1 -> m.contrast = v
+                                      2 -> m.saturation = v
+                                      3 -> m.warmth = v
+                                      else -> m.exposure = v
+                                  }
+                                  syncMaskDeckUi()
+                                  scheduleEditorRender()
+                              }
+                          }
+                          override fun onStartTrackingTouch(sb: SeekBar?) {}
+                          override fun onStopTrackingTouch(sb: SeekBar?) {}
+                      })
+                  }
+                  maskDeckContainer.addView(maskSeekBar)
+
+                  val maskParamRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER
+                  }
+                  maskParamTabs.clear()
+                  listOf("EXP", "CON", "SAT", "WRM").forEachIndexed { idx, label ->
+                      val t = TextView(this).apply {
+                          text = label
+                          textSize = 11f
+                          typeface = Typeface.MONOSPACE
+                          gravity = Gravity.CENTER
+                          layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                          setPadding(0, 8, 0, 8)
+                          setOnClickListener {
+                              activeMaskParamIdx = idx
+                              syncMaskDeckUi()
+                          }
+                      }
+                      maskParamTabs.add(t)
+                      maskParamRow.addView(t)
+                  }
+                  maskDeckContainer.addView(maskParamRow)
+                  editorBottomDeck.addView(maskDeckContainer)
+
+                  // 3. LIGHTROOM HSL COLOR MIXER DECK
+                  colorDeckContainer = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      visibility = View.GONE
+                  }
+
+                  val bandRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER
+                      setPadding(0, 2, 0, 8)
+                  }
+                  hslBandButtons.clear()
+                  hslBandNames.forEachIndexed { idx, name ->
+                      val b = makeChip(name, idx == activeHslBand) {
+                          selectHslBand(idx)
+                      }.apply {
+                          gravity = Gravity.CENTER
+                          layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                              if (idx > 0) leftMargin = 5
+                          }
+                      }
+                      hslBandButtons.add(b)
+                      bandRow.addView(b)
+                  }
+                  colorDeckContainer.addView(bandRow)
+
+                  hslReadoutLabel = TextView(this).apply {
+                      text = "BLU  ·  H +0°  ·  S +0  ·  L +0"
+                      setTextColor(Color.parseColor("#E09F5A"))
+                      textSize = 11f
+                      typeface = Typeface.MONOSPACE
+                      gravity = Gravity.CENTER
+                      setPadding(0, 0, 0, 6)
+                  }
+                  colorDeckContainer.addView(hslReadoutLabel)
+
+                  fun makeHslSliderRow(tag: String, maxVal: Int, initVal: Int, onChange: (Int) -> Unit): SeekBar {
+                      val row = LinearLayout(this).apply {
+                          orientation = LinearLayout.HORIZONTAL
+                          gravity = Gravity.CENTER_VERTICAL
+                          setPadding(4, 4, 4, 4)
+                      }
+                      val lbl = TextView(this).apply {
+                          text = tag
+                          textSize = 10f
+                          typeface = Typeface.MONOSPACE
+                          setTextColor(Color.parseColor("#CFCBC4"))
+                          layoutParams = LinearLayout.LayoutParams(54, LinearLayout.LayoutParams.WRAP_CONTENT)
+                      }
+                      val sb = SeekBar(this).apply {
+                          max = maxVal
+                          progress = initVal
+                          layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                          setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                              override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                                  if (fromUser) onChange(p)
+                              }
+                              override fun onStartTrackingTouch(s: SeekBar?) {}
+                              override fun onStopTrackingTouch(s: SeekBar?) {}
+                          })
+                      }
+                      row.addView(lbl)
+                      row.addView(sb)
+                      colorDeckContainer.addView(row)
+                      return sb
+                  }
+
+                  hslHueBar = makeHslSliderRow("HUE", 90, 45) { p ->
+                      hslHueShifts[activeHslBand] = (p - 45).toFloat()
+                      selectHslBand(activeHslBand)
+                      scheduleEditorRender()
+                  }
+                  hslSatBar = makeHslSliderRow("SAT", 200, 100) { p ->
+                      hslSatShifts[activeHslBand] = (p - 100).toFloat()
+                      selectHslBand(activeHslBand)
+                      scheduleEditorRender()
+                  }
+                  hslLumBar = makeHslSliderRow("LUM", 200, 100) { p ->
+                      hslLumShifts[activeHslBand] = (p - 100).toFloat()
+                      selectHslBand(activeHslBand)
+                      scheduleEditorRender()
+                  }
+                  editorBottomDeck.addView(colorDeckContainer)
+
+                  // 4. INTERACTIVE CROP & STRAIGHTEN DECK
                   cropDeckContainer = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       visibility = View.GONE
@@ -3620,7 +4200,137 @@ jobs:
               }
 
               // =====================================================================
-              // MACHINED KNURLED CAMERA THUMBWHEEL DIAL (HAPTIC DETENT WHEEL)
+              // INTERACTIVE LOCAL MASK OVERLAY (DRAGGABLE LINEAR & RADIAL HANDLES)
+              // =====================================================================
+              private class InteractiveMaskOverlayView(
+                  context: Context,
+                  private val onPointsChanged: (Float, Float, Float, Float) -> Unit
+              ) : View(context) {
+                  private var imgW = 1000
+                  private var imgH = 1000
+                  private var maskType = 0
+                  private var p1x = 0.5f
+                  private var p1y = 0.18f
+                  private var p2x = 0.5f
+                  private var p2y = 0.58f
+
+                  private val imgBounds = RectF()
+                  private var activeHandle = 0 // 1 = p1, 2 = p2
+
+                  private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.argb(200, 224, 159, 90)
+                      strokeWidth = 3f
+                      pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
+                      style = Paint.Style.STROKE
+                  }
+                  private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.argb(190, 224, 159, 90)
+                      strokeWidth = 3f
+                      style = Paint.Style.STROKE
+                  }
+                  private val handleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.parseColor("#E09F5A")
+                      style = Paint.Style.FILL
+                  }
+                  private val handleRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.WHITE
+                      strokeWidth = 3f
+                      style = Paint.Style.STROKE
+                  }
+
+                  fun syncMaskState(w: Int, h: Int, mask: LocalMaskLayer) {
+                      imgW = max(1, w)
+                      imgH = max(1, h)
+                      maskType = mask.type
+                      p1x = mask.p1x; p1y = mask.p1y
+                      p2x = mask.p2x; p2y = mask.p2y
+                      invalidate()
+                  }
+
+                  private fun computeImageBounds() {
+                      if (width == 0 || height == 0) return
+                      val scale = min(width.toFloat() / imgW, height.toFloat() / imgH)
+                      val dw = imgW * scale
+                      val dh = imgH * scale
+                      val left = (width - dw) / 2f
+                      val top = (height - dh) / 2f
+                      imgBounds.set(left, top, left + dw, top + dh)
+                  }
+
+                  override fun onTouchEvent(event: MotionEvent): Boolean {
+                      if (maskType > 1) return false // Luma masks don't need draggable points
+                      computeImageBounds()
+                      if (imgBounds.width() <= 10f) return false
+
+                      val x1 = imgBounds.left + p1x * imgBounds.width()
+                      val y1 = imgBounds.top + p1y * imgBounds.height()
+                      val x2 = imgBounds.left + p2x * imgBounds.width()
+                      val y2 = imgBounds.top + p2y * imgBounds.height()
+
+                      when (event.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              val d1 = hypot(event.x - x1, event.y - y1)
+                              val d2 = hypot(event.x - x2, event.y - y2)
+                              activeHandle = when {
+                                  d1 <= 85f -> 1
+                                  d2 <= 85f -> 2
+                                  else -> 0
+                              }
+                              return activeHandle != 0
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              if (activeHandle == 0) return false
+                              val nx = ((event.x - imgBounds.left) / imgBounds.width()).coerceIn(0.02f, 0.98f)
+                              val ny = ((event.y - imgBounds.top) / imgBounds.height()).coerceIn(0.02f, 0.98f)
+                              if (activeHandle == 1) {
+                                  val dx = nx - p1x
+                                  val dy = ny - p1y
+                                  p1x = nx; p1y = ny
+                                  if (maskType == 1) {
+                                      // Move radial feather handle with center
+                                      p2x = (p2x + dx).coerceIn(0.02f, 0.98f)
+                                      p2y = (p2y + dy).coerceIn(0.02f, 0.98f)
+                                  }
+                              } else {
+                                  p2x = nx; p2y = ny
+                              }
+                              onPointsChanged(p1x, p1y, p2x, p2y)
+                              invalidate()
+                              return true
+                          }
+                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                              activeHandle = 0
+                          }
+                      }
+                      return false
+                  }
+
+                  override fun onDraw(canvas: Canvas) {
+                      super.onDraw(canvas)
+                      if (maskType > 1) return
+                      computeImageBounds()
+                      if (imgBounds.width() <= 10f) return
+
+                      val x1 = imgBounds.left + p1x * imgBounds.width()
+                      val y1 = imgBounds.top + p1y * imgBounds.height()
+                      val x2 = imgBounds.left + p2x * imgBounds.width()
+                      val y2 = imgBounds.top + p2y * imgBounds.height()
+
+                      canvas.drawLine(x1, y1, x2, y2, linePaint)
+                      if (maskType == 1) {
+                          val radius = hypot(x2 - x1, y2 - y1)
+                          canvas.drawCircle(x1, y1, radius, circlePaint)
+                      }
+
+                      canvas.drawCircle(x1, y1, 18f, handleFillPaint)
+                      canvas.drawCircle(x1, y1, 18f, handleRingPaint)
+                      canvas.drawCircle(x2, y2, 15f, handleFillPaint)
+                      canvas.drawCircle(x2, y2, 15f, handleRingPaint)
+                  }
+              }
+
+              // =====================================================================
+              // MACHINED KNURLED CAMERA THUMBWHEEL DIAL
               // =====================================================================
               private class PrecisionCameraWheelView(
                   context: Context,
@@ -3735,7 +4445,6 @@ jobs:
                       }
                       canvas.restore()
 
-                      // Top Brass Index Triangle
                       trianglePath.reset()
                       trianglePath.moveTo(cx - 9f, 6f)
                       trianglePath.lineTo(cx + 9f, 6f)
@@ -3745,9 +4454,6 @@ jobs:
                   }
               }
 
-              // =====================================================================
-              // ANALOG OLED EV EXPOSURE SCALE (-3 .. 0 .. +3 EV)
-              // =====================================================================
               private class EvMeterScaleView(context: Context) : View(context) {
                   private var evVal = 0f
                   private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -3775,7 +4481,6 @@ jobs:
                       val usableW = w - pad * 2f
                       val cy = h * 0.62f
 
-                      // Draw 13 scale ticks from -3 to +3 EV (0.5 EV steps)
                       for (i in 0..12) {
                           val x = pad + (i / 12f) * usableW
                           if (i == 6) {
@@ -3798,9 +4503,6 @@ jobs:
                   }
               }
 
-              // =====================================================================
-              // INTERACTIVE DRAGGABLE CROP BOX WITH SCREEN OFFSET & CORNER HANDLES
-              // =====================================================================
               private class InteractiveCropOverlayView(
                   context: Context,
                   private val onNormCropChanged: (RectF) -> Unit
@@ -4330,7 +5032,6 @@ jobs:
                           }
                       }
 
-                      // Leica-Inspired Etched Viewfinder Corner Brackets
                       val m = 22f
                       val arm = 26f
                       canvas.drawLine(m, m, m + arm, m, cornerBracketPaint)
