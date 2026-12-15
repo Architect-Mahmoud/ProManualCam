@@ -68,8 +68,8 @@ jobs:
                   applicationId = "com.mahmoud.promanualcam"
                   minSdk = 29
                   targetSdk = 35
-                  versionCode = 17
-                  versionName = "4.4"
+                  versionCode = 18
+                  versionName = "4.5"
               }
               buildTypes {
                   release {
@@ -167,7 +167,7 @@ jobs:
           </manifest>
           EOF
 
-      - name: Write MainActivity.kt (v4.4 Multi-Lens, 2-Axis Arch Level, Keystone & Copy/Paste)
+      - name: Write MainActivity.kt (v4.5 Guided Panorama Mode & Fixed Upright UI)
         run: |
           cat << 'EOF' > app/src/main/java/com/mahmoud/promanualcam/MainActivity.kt
           package com.mahmoud.promanualcam
@@ -235,6 +235,7 @@ jobs:
               private lateinit var viewfinderContainer: FrameLayout
               private lateinit var textureView: TextureView
               private lateinit var doubleExpGhostView: ImageView
+              private lateinit var panoGhostGuideView: ImageView
               private lateinit var shutterCurtainView: View
               private lateinit var peakingOverlay: FocusPeakingZebraOverlayView
               private lateinit var hudOverlay: ProHudOverlayView
@@ -344,7 +345,6 @@ jobs:
               private lateinit var shutterOuter: View
               private lateinit var shutterInner: View
               private lateinit var flipCamBtn: TextView
-              private val rotatableUiViews = ArrayList<View>()
 
               // Camera Streams
               private var jpegReader: ImageReader? = null
@@ -377,7 +377,7 @@ jobs:
               private var rawSupported: Boolean = false
               private var flashSupported: Boolean = false
 
-              // ProShot Exposure Dial Modes: "AUTO", "P", "S", "M", "C1", "C2"
+              // ProShot Exposure Dial Modes
               private var expDialMode: String = "AUTO"
               private val expDialModes = listOf(
                   Pair("AUTO", "AUTO — Full Automatic Exposure"),
@@ -408,10 +408,11 @@ jobs:
 
               @Volatile private var currentDeviceOrientationDeg: Int = 0
 
-              // Pro Shooting Modes
+              // Pro Shooting Modes (Including Guided Panorama!)
               private var shootingMode = 0
               private val shootingModeOptions = listOf(
                   Pair("SNGL", "Single Shot (RAW + JPG)"),
+                  Pair("PANO", "Panorama Sweep (Guided Stitch)"),
                   Pair("DBL", "Double Exposure (2-Frame Live Ghost)"),
                   Pair("TRAIL", "Light Trails / Live Composite Stack"),
                   Pair("AEB", "Auto Exposure Bracketing (3-Shot HDR)"),
@@ -419,6 +420,11 @@ jobs:
                   Pair("BURST", "High-Speed Burst (5 Frames)")
               )
 
+              // Panorama State
+              private val panoFrames = ArrayList<Bitmap>()
+              private val maxPanoFrames = 8
+
+              // Double Exposure & Light Trails State
               private var doubleExpFirstBitmap: Bitmap? = null
               private var doubleExpBlendMode = 0
               private var lightTrailAccumBitmap: Bitmap? = null
@@ -468,12 +474,10 @@ jobs:
               private var galleryIndex = 0
               private var galleryInfoVisible = true
 
-              // =====================================================================
-              // DARKROOM STATE: TUNE + LOOKS + MASKS + HSL + CROP + KEYSTONE + CLIPBOARD
-              // =====================================================================
+              // Darkroom State
               private data class LocalMaskLayer(
                   var enabled: Boolean = false,
-                  var type: Int = 0, // 0=LINEAR, 1=RADIAL, 2=LUMA_HIGH, 3=LUMA_SHAD
+                  var type: Int = 0,
                   var invert: Boolean = false,
                   var p1x: Float = 0.5f,
                   var p1y: Float = 0.18f,
@@ -526,14 +530,14 @@ jobs:
               private var editorSourceBitmap: Bitmap? = null
               private var editorEditedBitmap: Bitmap? = null
               private var editorActiveIdx = 0
-              private var editorSubMode = 0 // 0=TUNE, 1=LOOKS, 2=MASK, 3=COLOR, 4=CROP
+              private var editorSubMode = 0
               private var activeLookName = "CURRENT"
               private val tuneValues = FloatArray(9)
               private var cropAspectChoice = 0
               private var cropNormRect = RectF(0f, 0f, 1f, 1f)
               private var straightenAngleDeg = 0f
-              private var keystoneVerticalPct = 0f   // -30..+30
-              private var keystoneHorizontalPct = 0f // -30..+30
+              private var keystoneVerticalPct = 0f
+              private var keystoneHorizontalPct = 0f
               private var quarterTurns90 = 0
               private var flipHorizontal = false
               private var wasStraightenZero = true
@@ -617,7 +621,6 @@ jobs:
                   Pair("3200K", 3200),
                   Pair("4500K", 4500),
                   Pair("5500K", 5500),
-                  Pair("6500K", 6500),
                   Pair("7500K", 7500)
               )
 
@@ -670,7 +673,7 @@ jobs:
               }
 
               // =====================================================================
-              // MULTI-LENS DISCOVERY & SWITCHING (0.6x / 1x / 2x / SELF)
+              // MULTI-LENS DISCOVERY & SWITCHING
               // =====================================================================
               private fun discoverAvailableLenses() {
                   availableLenses.clear()
@@ -780,7 +783,7 @@ jobs:
               }
 
               // =====================================================================
-              // PROSHOT EXPOSURE MODE DIAL (AUTO · P · S · M · C1 · C2)
+              // PROSHOT EXPOSURE MODE DIAL
               // =====================================================================
               private fun showExposureDialPicker() {
                   val labels = expDialModes.map { it.second }.toTypedArray()
@@ -977,6 +980,106 @@ jobs:
                   closeCamera()
                   stopBackgroundThread()
                   super.onPause()
+              }
+
+              // =====================================================================
+              // GUIDED PANORAMA CAPTURE & FEATHERED STITCHER
+              // =====================================================================
+              private fun capturePanoramaStep() {
+                  if (panoFrames.size >= maxPanoFrames) {
+                      finishAndStitchPanorama()
+                      return
+                  }
+                  val rawFrame = textureView.getBitmap(900, 1200) ?: return
+                  fireShutterFeedbackEffect()
+
+                  panoFrames.add(rawFrame)
+
+                  // Show the right 30% edge of the captured frame on the left edge of the viewfinder as an alignment ghost
+                  val stripW = (rawFrame.width * 0.30f).toInt().coerceAtLeast(32)
+                  val edgeSlice = Bitmap.createBitmap(rawFrame, rawFrame.width - stripW, 0, stripW, rawFrame.height)
+                  panoGhostGuideView.setImageBitmap(edgeSlice)
+                  panoGhostGuideView.visibility = View.VISIBLE
+
+                  updateCreativeModeBanner()
+
+                  if (panoFrames.size >= maxPanoFrames) {
+                      finishAndStitchPanorama()
+                  }
+              }
+
+              private fun finishAndStitchPanorama() {
+                  if (panoFrames.isEmpty()) return
+                  if (panoFrames.size == 1) {
+                      val single = panoFrames.removeAt(0)
+                      panoGhostGuideView.setImageBitmap(null)
+                      panoGhostGuideView.visibility = View.GONE
+                      updateCreativeModeBanner()
+                      backgroundHandler.post {
+                          saveCompositeBitmapToGallery(single, "PANO")
+                          single.recycle()
+                      }
+                      return
+                  }
+
+                  val framesToStitch = ArrayList(panoFrames)
+                  panoFrames.clear()
+                  panoGhostGuideView.setImageBitmap(null)
+                  panoGhostGuideView.visibility = View.GONE
+                  updateCreativeModeBanner()
+                  Toast.makeText(this, "Stitching ${framesToStitch.size}-frame panorama...", Toast.LENGTH_SHORT).show()
+
+                  backgroundHandler.post {
+                      val stitched = stitchHorizontalPanorama(framesToStitch)
+                      framesToStitch.forEach { it.recycle() }
+                      if (stitched != null) {
+                          saveCompositeBitmapToGallery(stitched, "PANO")
+                          stitched.recycle()
+                      }
+                  }
+              }
+
+              private fun stitchHorizontalPanorama(frames: List<Bitmap>): Bitmap? {
+                  if (frames.isEmpty()) return null
+                  val frameW = frames[0].width
+                  val frameH = frames[0].height
+                  val overlapPx = (frameW * 0.30f).toInt()
+                  val stepX = (frameW - overlapPx).coerceAtLeast(32)
+                  val totalW = frameW + stepX * (frames.size - 1)
+
+                  val result = Bitmap.createBitmap(totalW, frameH, Bitmap.Config.ARGB_8888)
+                  val canvas = Canvas(result)
+
+                  // Draw Frame 0 directly
+                  canvas.drawBitmap(frames[0], 0f, 0f, null)
+
+                  val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                  for (i in 1 until frames.size) {
+                      val destX = i * stepX
+                      val featheredFrame = createLeftFeatheredBitmap(frames[i], overlapPx)
+                      canvas.drawBitmap(featheredFrame, destX.toFloat(), 0f, paint)
+                      featheredFrame.recycle()
+                  }
+                  return result
+              }
+
+              private fun createLeftFeatheredBitmap(src: Bitmap, overlapPx: Int): Bitmap {
+                  val w = src.width
+                  val h = src.height
+                  val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                  val c = Canvas(out)
+                  c.drawBitmap(src, 0f, 0f, null)
+
+                  val alphaMask = Paint().apply {
+                      xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                      shader = LinearGradient(
+                          0f, 0f, overlapPx.toFloat(), 0f,
+                          Color.TRANSPARENT, Color.BLACK,
+                          Shader.TileMode.CLAMP
+                      )
+                  }
+                  c.drawRect(0f, 0f, overlapPx.toFloat(), h.toFloat(), alphaMask)
+                  return out
               }
 
               // =====================================================================
@@ -1348,7 +1451,6 @@ jobs:
                       }
                   }
 
-                  // Architectural Perspective Keystone Correction (Vertical & Horizontal)
                   if (abs(kvPct) >= 0.3f || abs(khPct) >= 0.3f) {
                       val w = working.width.toFloat()
                       val h = working.height.toFloat()
@@ -1359,7 +1461,6 @@ jobs:
                       val dyLeft = if (khPct > 0f) (khPct / 100f) * h * 0.5f else 0f
                       val dyRight = if (khPct < 0f) (-khPct / 100f) * h * 0.5f else 0f
 
-                      // Map pinched corners outward to full rectangle so converging walls become vertical/horizontal
                       val pinchedSrc = floatArrayOf(
                           dxTop, dyLeft,
                           w - dxTop, dyRight,
@@ -1783,7 +1884,7 @@ jobs:
               }
 
               // =====================================================================
-              // 2-AXIS ARCHITECTURAL PITCH & ROLL LEVEL + ROTATING UI
+              // 2-AXIS ARCHITECTURAL LEVEL + ORIENTATION TRACKING (UI BUTTONS STAY UPRIGHT)
               // =====================================================================
               override fun onSensorChanged(event: SensorEvent?) {
                   val type = event?.sensor?.type ?: return
@@ -1804,13 +1905,8 @@ jobs:
                       else -> if (rawAngle > 0) 180f else -180f
                   }
 
-                  val newOrientationInt = snappedBase.toInt()
-                  if (newOrientationInt != currentDeviceOrientationDeg) {
-                      currentDeviceOrientationDeg = newOrientationInt
-                      rotatableUiViews.forEach { view ->
-                          view.animate().rotation(snappedBase).setDuration(180).start()
-                      }
-                  }
+                  // Track physical orientation so landscape JPEGs & DNGs save upright without clipping UI buttons
+                  currentDeviceOrientationDeg = snappedBase.toInt()
 
                   var horizonTilt = rawAngle - snappedBase
                   if (horizonTilt > 180f) horizonTilt -= 360f
@@ -1832,7 +1928,7 @@ jobs:
               override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
               // =====================================================================
-              // CREATIVE CAMERA MODES
+              // CREATIVE CAMERA MODES (PANORAMA, DOUBLE EXPOSURE, LIGHT TRAILS, ETC.)
               // =====================================================================
               private fun showShootingModePickerDialog() {
                   val labels = shootingModeOptions.map { it.second }.toTypedArray()
@@ -1851,6 +1947,11 @@ jobs:
               }
 
               private fun resetCreativeModeState() {
+                  panoFrames.forEach { it.recycle() }
+                  panoFrames.clear()
+                  panoGhostGuideView.setImageBitmap(null)
+                  panoGhostGuideView.visibility = View.GONE
+
                   doubleExpFirstBitmap?.recycle()
                   doubleExpFirstBitmap = null
                   doubleExpGhostView.setImageBitmap(null)
@@ -1872,7 +1973,20 @@ jobs:
 
               private fun updateCreativeModeBanner() {
                   when (shootingMode) {
-                      1 -> {
+                      1 -> { // PANORAMA
+                          modeBanner.visibility = View.VISIBLE
+                          if (panoFrames.isEmpty()) {
+                              modeBannerText.text = "PANORAMA: Capture Frame 1 (Pan Left → Right)"
+                              modeBlendBtn.visibility = View.GONE
+                              modeCancelBtn.visibility = View.GONE
+                          } else {
+                              modeBannerText.text = "PANO: ${panoFrames.size}/$maxPanoFrames frames · Align Edge & Shoot"
+                              modeBlendBtn.visibility = View.VISIBLE
+                              modeBlendBtn.text = "FINISH ✓"
+                              modeCancelBtn.visibility = View.VISIBLE
+                          }
+                      }
+                      2 -> { // DOUBLE EXPOSURE
                           modeBanner.visibility = View.VISIBLE
                           modeBlendBtn.visibility = View.VISIBLE
                           modeBlendBtn.text = when (doubleExpBlendMode) {
@@ -1888,7 +2002,7 @@ jobs:
                               modeCancelBtn.visibility = View.VISIBLE
                           }
                       }
-                      2 -> {
+                      3 -> { // LIGHT TRAILS
                           modeBanner.visibility = View.VISIBLE
                           modeBlendBtn.visibility = View.GONE
                           if (!lightTrailActive) {
@@ -1899,7 +2013,7 @@ jobs:
                               modeCancelBtn.visibility = View.VISIBLE
                           }
                       }
-                      4 -> {
+                      5 -> { // INTERVALOMETER
                           modeBanner.visibility = View.VISIBLE
                           modeBlendBtn.visibility = View.GONE
                           if (!intervalRunning) {
@@ -1950,7 +2064,7 @@ jobs:
                       val thumb = Bitmap.createScaledBitmap(bmp, 140, (140f * bmp.height / bmp.width).toInt().coerceAtLeast(1), true)
                       runOnUiThread {
                           thumbPreview.setImageBitmap(thumb)
-                          Toast.makeText(this, "Saved $prefix composite!", Toast.LENGTH_SHORT).show()
+                          Toast.makeText(this, "Saved $prefix!", Toast.LENGTH_SHORT).show()
                       }
                   }
               }
@@ -2234,7 +2348,7 @@ jobs:
               }
 
               private fun startBackgroundThread() {
-                  backgroundThread = HandlerThread("ProCamV44Bg").also { it.start() }
+                  backgroundThread = HandlerThread("ProCamV45Bg").also { it.start() }
                   backgroundHandler = Handler(backgroundThread.looper)
               }
 
@@ -2626,7 +2740,14 @@ jobs:
               }
 
               private fun triggerShutter() {
-                  if (shootingMode == 2) {
+                  // Mode 1: Guided Panorama Sweep
+                  if (shootingMode == 1) {
+                      capturePanoramaStep()
+                      return
+                  }
+
+                  // Mode 3: Light Trails Live Composite
+                  if (shootingMode == 3) {
                       fireShutterFeedbackEffect()
                       if (!lightTrailActive) {
                           lightTrailAccumBitmap?.recycle()
@@ -2651,7 +2772,8 @@ jobs:
                       return
                   }
 
-                  if (shootingMode == 4) {
+                  // Mode 5: Intervalometer
+                  if (shootingMode == 5) {
                       if (!intervalRunning) {
                           intervalShotsTaken = 0
                           intervalRunning = true
@@ -2681,8 +2803,8 @@ jobs:
 
               private fun executeCaptureByMode() {
                   when (shootingMode) {
-                      3 -> captureBurstOrAeb(isAeb = true, count = 3)
-                      5 -> captureBurstOrAeb(isAeb = false, count = 5)
+                      4 -> captureBurstOrAeb(isAeb = true, count = 3)
+                      6 -> captureBurstOrAeb(isAeb = false, count = 5)
                       else -> captureSingleFrame()
                   }
               }
@@ -2706,7 +2828,7 @@ jobs:
                   applyCameraParameters(stillBuilder, null)
 
                   runOnUiThread {
-                      statusHudText.text = if (shootingMode == 1) "DBL EXPOSURE..." else "WRITING BUFFER..."
+                      statusHudText.text = if (shootingMode == 2) "DBL EXPOSURE..." else "WRITING BUFFER..."
                   }
 
                   session.capture(stillBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
@@ -2797,7 +2919,7 @@ jobs:
                       contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { uri ->
                           contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
 
-                          if (shootingMode == 1) {
+                          if (shootingMode == 2) {
                               val fullCaptured = decodeSampledBitmapFromUri(uri, 2048)
                               if (fullCaptured != null) {
                                   if (doubleExpFirstBitmap == null) {
@@ -2944,7 +3066,7 @@ jobs:
               }
 
               // =====================================================================
-              // LEICA / PROSHOT HARDWARE CAMERA BODY UI + DARKROOM (v4.4)
+              // LEICA / PROSHOT HARDWARE CAMERA BODY UI + DARKROOM (v4.5)
               // =====================================================================
               private fun buildLeicaProShotHardwareUI(): View {
                   val outerFrame = FrameLayout(this).apply {
@@ -2959,7 +3081,7 @@ jobs:
                       )
                   }
 
-                  // TOP MACHINED CAMERA DECK
+                  // TOP MACHINED CAMERA DECK (Fixed upright buttons — zero clipping)
                   topBar = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       setBackgroundColor(Color.parseColor("#0F0E0D"))
@@ -2998,7 +3120,6 @@ jobs:
 
                   listOf(rawBtn, aspectBtn, modeChipBtn, torchBtn, gridBtn).forEachIndexed { i, b ->
                       b.gravity = Gravity.CENTER
-                      rotatableUiViews.add(b)
                       row1.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                           if (i > 0) leftMargin = 6
                       })
@@ -3034,7 +3155,6 @@ jobs:
 
                   listOf(peakBtn, zebraBtn, timerBtn, c1Btn, c2Btn).forEachIndexed { i, b ->
                       b.gravity = Gravity.CENTER
-                      rotatableUiViews.add(b)
                       row2.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                           if (i > 0) leftMargin = 6
                       })
@@ -3063,6 +3183,18 @@ jobs:
                       visibility = View.GONE
                       scaleType = ImageView.ScaleType.CENTER_CROP
                       layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+                  }
+
+                  // Left-Edge Panorama Alignment Ghost Overlay
+                  panoGhostGuideView = ImageView(this).apply {
+                      visibility = View.GONE
+                      alpha = 0.45f
+                      scaleType = ImageView.ScaleType.FIT_XY
+                      layoutParams = FrameLayout.LayoutParams(
+                          240,
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          Gravity.START
+                      )
                   }
 
                   peakingOverlay = FocusPeakingZebraOverlayView(this).apply {
@@ -3145,8 +3277,12 @@ jobs:
                   }
 
                   modeBlendBtn = makeChip("SCREEN", true) {
-                      doubleExpBlendMode = (doubleExpBlendMode + 1) % 3
-                      updateCreativeModeBanner()
+                      if (shootingMode == 1) {
+                          finishAndStitchPanorama()
+                      } else {
+                          doubleExpBlendMode = (doubleExpBlendMode + 1) % 3
+                          updateCreativeModeBanner()
+                      }
                   }.apply {
                       layoutParams = LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -3187,7 +3323,6 @@ jobs:
                           Gravity.CENTER
                       )
                   }
-                  rotatableUiViews.add(countdownText)
 
                   viewfinderContainer.setOnTouchListener { _, event ->
                       scaleDetector.onTouchEvent(event)
@@ -3199,6 +3334,7 @@ jobs:
 
                   viewfinderContainer.addView(textureView)
                   viewfinderContainer.addView(doubleExpGhostView)
+                  viewfinderContainer.addView(panoGhostGuideView)
                   viewfinderContainer.addView(peakingOverlay)
                   viewfinderContainer.addView(hudOverlay)
                   viewfinderContainer.addView(shutterCurtainView)
@@ -3300,7 +3436,6 @@ jobs:
                   tabWb = makeParamTab("WB") { selectTab("WB") }
 
                   listOf(tabEv, tabShutter, tabIso, tabFocus, tabWb).forEach {
-                      rotatableUiViews.add(it)
                       paramTabs.addView(it)
                   }
                   bottomDeck.addView(paramTabs)
@@ -3329,7 +3464,6 @@ jobs:
                       clipToOutline = true
                       setOnClickListener { openInAppGallery() }
                   }
-                  rotatableUiViews.add(thumbPreview)
 
                   expDialBtn = TextView(this).apply {
                       text = "AUTO"
@@ -3342,7 +3476,6 @@ jobs:
                       styleHardwareDialButton(this, false)
                       setOnClickListener { showExposureDialPicker() }
                   }
-                  rotatableUiViews.add(expDialBtn)
 
                   leftActionSlot.addView(thumbPreview)
                   leftActionSlot.addView(expDialBtn)
@@ -3390,7 +3523,6 @@ jobs:
                       setOnClickListener { cycleNextLens() }
                       setOnLongClickListener { showLensPickerDialog(); true }
                   }
-                  rotatableUiViews.add(flipCamBtn)
                   flipSlot.addView(flipCamBtn)
 
                   actionRow.addView(leftActionSlot)
@@ -3571,7 +3703,7 @@ jobs:
                   outerFrame.addView(galleryModal)
 
                   // =================================================================
-                  // DARKROOM EDITOR (TUNE · LOOKS · MASK · COLOR · CROP + KEYSTONE)
+                  // DARKROOM EDITOR
                   // =================================================================
                   editorModal = FrameLayout(this).apply {
                       visibility = View.GONE
@@ -3788,7 +3920,6 @@ jobs:
                       setBackgroundColor(Color.parseColor("#121110"))
                   }
 
-                  // 5 Darkroom Sub-Modes: TUNE | LOOKS | MASK | COLOR | CROP
                   val subModeRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER
@@ -3807,7 +3938,6 @@ jobs:
                   }
                   editorBottomDeck.addView(subModeRow)
 
-                  // 0. TUNE DECK
                   tuneDeckContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                   editorParamLabel = TextView(this).apply {
                       text = "BRIGHTNESS: +0"
@@ -3852,7 +3982,6 @@ jobs:
                   tuneDeckContainer.addView(tabScroll)
                   editorBottomDeck.addView(tuneDeckContainer)
 
-                  // 1. LOOKS STRIP
                   looksStripScroll = HorizontalScrollView(this).apply {
                       isHorizontalScrollBarEnabled = false
                       visibility = View.GONE
@@ -3875,7 +4004,6 @@ jobs:
                   looksStripScroll.addView(looksRow)
                   editorBottomDeck.addView(looksStripScroll)
 
-                  // 2. LIGHTROOM LOCAL MASKING DECK
                   maskDeckContainer = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       visibility = View.GONE
@@ -4018,7 +4146,6 @@ jobs:
                   maskDeckContainer.addView(maskParamRow)
                   editorBottomDeck.addView(maskDeckContainer)
 
-                  // 3. LIGHTROOM HSL COLOR MIXER DECK
                   colorDeckContainer = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       visibility = View.GONE
@@ -4102,7 +4229,6 @@ jobs:
                   }
                   editorBottomDeck.addView(colorDeckContainer)
 
-                  // 4. INTERACTIVE CROP, STRAIGHTEN & PERSPECTIVE KEYSTONE DECK
                   cropDeckContainer = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       visibility = View.GONE
@@ -5341,7 +5467,6 @@ jobs:
                           5 -> drawGoldenSpiral(canvas, w, h)
                       }
 
-                      // 2-AXIS ARCHITECTURAL LEVEL (Roll Horizon + Vertical Pitch Plumb)
                       val cx = w / 2f
                       val cy = h / 2f
                       val isRollLevel = abs(horizonTiltDeg) < 1.2f
@@ -5357,7 +5482,6 @@ jobs:
                       canvas.drawLine(cx - 125f, cy, cx - 82f, cy, levelPaint)
                       canvas.drawLine(cx + 82f, cy, cx + 125f, cy, levelPaint)
 
-                      // Center Pitch Target Ring + Moving Vertical Plumb Dot
                       pitchRingPaint.color = if (isPitchPlumb) Color.parseColor("#6FCF97") else Color.argb(140, 255, 255, 255)
                       canvas.drawCircle(cx, cy, 16f, pitchRingPaint)
 
